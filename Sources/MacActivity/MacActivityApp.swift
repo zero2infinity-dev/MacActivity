@@ -73,6 +73,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             NSLog("MacActivity: launch at login change failed: \(error)")
         }
+        // Adds the app to System Settings → Accessibility and opens that pane.
+        if args.contains("--request-accessibility") { Tracker.shared.requestAccessibility() }
 
         if !UserDefaults.standard.bool(forKey: "hasLaunchedBefore") {
             UserDefaults.standard.set(true, forKey: "hasLaunchedBefore")

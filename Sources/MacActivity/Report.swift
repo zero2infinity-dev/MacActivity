@@ -69,17 +69,19 @@ struct Report {
         for e in events {
             byApp[e.app, default: (e.bundleID, 0)].duration += e.duration
         }
-        let apps = byApp
+        let allApps = byApp
             .map { AppUsage(app: $0.key, bundleID: $0.value.bundleID, duration: $0.value.duration) }
-            .filter { $0.duration >= 1 }
             .sorted { $0.duration > $1.duration }
-        self.apps = apps
+        // Hide sub-second blips (e.g. system prompts) from the lists…
+        apps = allApps.filter { $0.duration >= 1 }
 
-        let top = apps.prefix(Self.palette.count).map(\.app)
+        // …but chart groups must cover every app, or Charts traps on a series
+        // value that isn't in the color scale's domain.
+        let top = allApps.prefix(Self.palette.count).map(\.app)
         let topSet = Set(top)
         topApps = topSet
         var groups = top
-        if apps.count > top.count { groups.append(Self.otherName) }
+        if allApps.count > top.count { groups.append(Self.otherName) }
         self.groups = groups
         groupColors = groups.enumerated().map { i, g in g == Self.otherName ? Self.otherColor : Self.palette[i] }
         let order = Dictionary(uniqueKeysWithValues: groups.enumerated().map { ($1, $0) })

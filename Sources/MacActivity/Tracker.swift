@@ -80,6 +80,7 @@ final class Tracker: ObservableObject {
         observe(dnc, Notification.Name("com.apple.screenIsLocked")) { $0.screenLocked = true; $0.poll() }
         observe(dnc, Notification.Name("com.apple.screenIsUnlocked")) { $0.screenLocked = false; $0.poll() }
 
+        NSLog("MacActivity: started, accessibility trusted = \(accessibilityGranted)")
         refreshToday()
         poll()
     }
@@ -100,7 +101,10 @@ final class Tracker: ObservableObject {
 
     func poll() {
         let granted = AXIsProcessTrusted()
-        if granted != accessibilityGranted { accessibilityGranted = granted }
+        if granted != accessibilityGranted {
+            accessibilityGranted = granted
+            NSLog("MacActivity: accessibility trusted = \(granted)")
+        }
 
         let now = Date()
         if paused || screenLocked || screensAsleep {
