@@ -210,6 +210,27 @@ final class Tracker: ObservableObject {
         return 0
     }
 
+    /// Writes what the tracker can see right now to diagnostics.txt next to the database.
+    static func writeDiagnostics() {
+        var lines = ["date: \(Date())", "AXIsProcessTrusted: \(AXIsProcessTrusted())",
+                     "bundle: \(Bundle.main.bundlePath)", "idle: \(Int(idleTime()))s"]
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            let el = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(el, 0.5)
+            var window: CFTypeRef?
+            let winErr = AXUIElementCopyAttributeValue(el, kAXFocusedWindowAttribute as CFString, &window)
+            var titleDesc = "-"
+            if winErr == .success, let window, CFGetTypeID(window) == AXUIElementGetTypeID() {
+                var title: CFTypeRef?
+                let tErr = AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title)
+                titleDesc = "titleErr=\(tErr.rawValue) title=\((title as? String) ?? "nil")"
+            }
+            lines.append("\(app.localizedName ?? "?") front=\(app.isActive) winErr=\(winErr.rawValue) \(titleDesc)")
+        }
+        let url = Database.directory.appendingPathComponent("diagnostics.txt")
+        try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
     /// Title of the focused window of `pid` (requires Accessibility permission).
     static func windowTitle(pid: pid_t) -> String {
         let appElement = AXUIElementCreateApplication(pid)

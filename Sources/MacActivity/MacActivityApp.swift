@@ -75,6 +75,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Adds the app to System Settings → Accessibility and opens that pane.
         if args.contains("--request-accessibility") { Tracker.shared.requestAccessibility() }
+        if args.contains("--diagnose") { Tracker.writeDiagnostics() }
 
         if !UserDefaults.standard.bool(forKey: "hasLaunchedBefore") {
             UserDefaults.standard.set(true, forKey: "hasLaunchedBefore")
