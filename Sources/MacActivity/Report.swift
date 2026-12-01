@@ -21,14 +21,15 @@ struct TitleUsage: Identifiable {
 }
 
 struct BucketUsage: Identifiable {
-    let id = UUID()
+    // Stable across report reloads, so hover highlighting survives the 5 s refresh.
+    var id: String { "\(bucket.timeIntervalSince1970)|\(group)" }
     let bucket: Date
     let group: String
     let duration: TimeInterval
 }
 
 struct TimelineBlock: Identifiable {
-    let id = UUID()
+    var id: String { "\(row)|\(start.timeIntervalSince1970)" }
     let row: String
     let startHour: Double
     var endHour: Double

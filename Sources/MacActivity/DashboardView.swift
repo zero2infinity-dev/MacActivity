@@ -10,6 +10,7 @@ struct DashboardView: View {
     @ViewState private var report: Report?
     @ViewState private var selectedApp: String?
     @ViewState private var hovered: TimelineBlock?
+    @ViewState private var barHover: BarHover?
 
     private var calendar: Calendar { .current }
 
@@ -182,6 +183,7 @@ struct DashboardView: View {
                     y: .value(kind == .day ? "Minutes" : "Hours", kind == .day ? b.duration / 60 : b.duration / 3600)
                 )
                 .foregroundStyle(by: .value("App", b.group))
+                .opacity(barHover == nil || barHover?.segment.id == b.id ? 1 : 0.4)
             }
             .chartForegroundStyleScale(domain: r.groups, range: r.groupColors)
             .chartXScale(domain: r.interval.start...r.interval.end)
@@ -209,8 +211,67 @@ struct DashboardView: View {
                 }
             }
             .chartLegend(position: .bottom, alignment: .leading)
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                barHover = barSegment(at: location, proxy: proxy, geo: geo, report: r)
+                            case .ended:
+                                barHover = nil
+                            }
+                        }
+                    if let h = barHover {
+                        BarTooltip(hover: h, color: r.color(for: h.segment.group), label: bucketLabel(h.segment.bucket))
+                            .fixedSize()
+                            .position(tooltipPosition(h.location, in: geo.size))
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
             .frame(height: 230)
         }
+    }
+
+    /// Finds the stacked bar segment under `location` (overlay coordinates).
+    private func barSegment(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy, report r: Report) -> BarHover? {
+        guard let frame = proxy.plotFrame else { return nil }
+        let origin = geo[frame].origin
+        let point = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
+        guard let (date, value) = proxy.value(at: point, as: (Date, Double).self), value >= 0,
+              let bucket = calendar.dateInterval(of: kind == .day ? .hour : .day, for: date)?.start else { return nil }
+
+        let segments = r.buckets.filter { $0.bucket == bucket }   // already in stacking order
+        let total = segments.reduce(0) { $0 + $1.duration }
+        let scale: Double = kind == .day ? 60 : 3600
+        var cumulative = 0.0
+        for seg in segments {
+            let top = cumulative + seg.duration / scale
+            if value <= top {
+                return BarHover(segment: seg, bucketTotal: total, location: location)
+            }
+            cumulative = top
+        }
+        return nil
+    }
+
+    private func bucketLabel(_ bucket: Date) -> String {
+        switch kind {
+        case .day:
+            let end = calendar.date(byAdding: .hour, value: 1, to: bucket) ?? bucket
+            return "\(bucket.formatted(date: .omitted, time: .shortened))–\(end.formatted(date: .omitted, time: .shortened))"
+        case .week:
+            return bucket.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
+        }
+    }
+
+    /// Places the tooltip beside the cursor, flipping sides near the edges.
+    private func tooltipPosition(_ p: CGPoint, in size: CGSize) -> CGPoint {
+        let halfWidth: CGFloat = 110, offset: CGFloat = 16
+        let x = p.x + offset + 2 * halfWidth > size.width ? p.x - offset - halfWidth : p.x + offset + halfWidth
+        let y = min(max(p.y - 30, 30), size.height - 30)
+        return CGPoint(x: x, y: y)
     }
 
     // MARK: Lists
@@ -324,6 +385,44 @@ struct DashboardView: View {
 }
 
 // MARK: - Building blocks
+
+struct BarHover {
+    let segment: BucketUsage
+    let bucketTotal: TimeInterval
+    let location: CGPoint
+}
+
+struct BarTooltip: View {
+    let hover: BarHover
+    let color: Color
+    let label: String
+
+    private var percent: Int {
+        hover.bucketTotal > 0 ? Int((hover.segment.duration / hover.bucketTotal * 100).rounded()) : 0
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                Circle().fill(color).frame(width: 8, height: 8)
+                Text(hover.segment.group).fontWeight(.semibold).lineLimit(1)
+                Spacer(minLength: 8)
+                Text("\(percent)%").fontWeight(.semibold).monospacedDigit()
+            }
+            Text("\(formatDuration(hover.segment.duration)) of \(formatDuration(hover.bucketTotal)) · \(label)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(minWidth: 160, maxWidth: 220, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
+        .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+    }
+}
 
 struct Card<Content: View>: View {
     @ViewBuilder var content: Content
