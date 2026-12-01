@@ -22,6 +22,12 @@ Needs macOS 15+ and the Swift toolchain (Xcode or just the Command Line Tools).
 ./build.sh install    # also copies it to /Applications and launches it
 ```
 
+Launch at login can be toggled in Settings, or from a shell:
+
+```bash
+open -a MacActivity --args --enable-launch-at-login   # or --disable-launch-at-login
+```
+
 Open the dashboard from the menu bar icon, or by launching the app again from Spotlight/Finder.
 
 ## Permissions

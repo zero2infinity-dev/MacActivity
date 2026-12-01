@@ -1,3 +1,4 @@
+import ServiceManagement
 import SwiftUI
 
 @main
@@ -63,6 +64,16 @@ private struct MenuBarLabel: View {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         Tracker.shared.start()
+
+        // `open -a MacActivity --args --enable-launch-at-login` (or --disable-…) from a shell.
+        let args = ProcessInfo.processInfo.arguments
+        do {
+            if args.contains("--enable-launch-at-login") { try SMAppService.mainApp.register() }
+            if args.contains("--disable-launch-at-login") { try SMAppService.mainApp.unregister() }
+        } catch {
+            NSLog("MacActivity: launch at login change failed: \(error)")
+        }
+
         if !UserDefaults.standard.bool(forKey: "hasLaunchedBefore") {
             UserDefaults.standard.set(true, forKey: "hasLaunchedBefore")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
