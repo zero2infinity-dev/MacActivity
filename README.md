@@ -33,8 +33,22 @@ Open the dashboard from the menu bar icon, or by launching the app again from Sp
 ## Permissions
 
 Window titles need **Accessibility** access (System Settings → Privacy & Security → Accessibility).
-Settings has a *Grant Access…* button. The app is ad-hoc signed, so after rebuilding you may need to
-remove and re-add it in that list. Without the permission, app-level tracking still works.
+Settings has a *Grant Access…* button, or run `open -a MacActivity --args --request-accessibility`.
+
+macOS ties that permission to the app's code signature. If a code-signing certificate named
+**MacActivity Local Signing** is in your keychain, `build.sh` signs with it, so the permission survives
+rebuilds. Without it the app is signed ad hoc and you must re-grant after every rebuild. To create one:
+
+```bash
+openssl req -x509 -newkey rsa:2048 -sha256 -days 3650 -nodes -keyout key.pem -out cert.pem \
+  -subj "/CN=MacActivity Local Signing" -addext "basicConstraints=critical,CA:false" \
+  -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=critical,codeSigning"
+openssl pkcs12 -export -legacy -inkey key.pem -in cert.pem -name "MacActivity Local Signing" -out id.p12 -passout pass:tmp
+security import id.p12 -k ~/Library/Keychains/login.keychain-db -P tmp -T /usr/bin/codesign
+rm key.pem cert.pem id.p12
+```
+
+The first build asks for keychain access. Choose *Always Allow*.
 
 ## Data
 
