@@ -3,7 +3,18 @@ import SwiftUI
 enum RangeKind: String, CaseIterable, Identifiable {
     case day = "Day"
     case week = "Week"
+    case month = "Month"
     var id: Self { self }
+    /// The calendar period one page of the dashboard covers.
+    var period: Calendar.Component {
+        switch self {
+        case .day: .day
+        case .week: .weekOfYear
+        case .month: .month
+        }
+    }
+    /// Bar chart bucket size: hours for a day, days otherwise.
+    var bucketUnit: Calendar.Component { self == .day ? .hour : .day }
 }
 
 struct AppUsage: Identifiable {
@@ -89,7 +100,7 @@ struct Report {
         func group(_ app: String) -> String { topSet.contains(app) ? app : Self.otherName }
 
         // Hourly (day view) or daily (week view) buckets, split at bucket boundaries.
-        let unit: Calendar.Component = kind == .day ? .hour : .day
+        let unit = kind.bucketUnit
         var acc: [Date: [String: TimeInterval]] = [:]
         for e in events {
             var cursor = e.start

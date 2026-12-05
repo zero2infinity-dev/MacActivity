@@ -15,7 +15,7 @@ struct DashboardView: View {
     private var calendar: Calendar { .current }
 
     private var interval: DateInterval {
-        calendar.dateInterval(of: kind == .day ? .day : .weekOfYear, for: anchor)!
+        calendar.dateInterval(of: kind.period, for: anchor)!
     }
 
     private var isCurrent: Bool { interval.contains(Date()) }
@@ -58,7 +58,7 @@ struct DashboardView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 140)
+            .frame(width: 200)
 
             Button { step(-1) } label: { Image(systemName: "chevron.left") }
             Button { step(1) } label: { Image(systemName: "chevron.right") }
@@ -85,11 +85,13 @@ struct DashboardView: View {
         case .week:
             let last = interval.end.addingTimeInterval(-1)
             return "\(interval.start.formatted(.dateTime.month(.abbreviated).day())) – \(last.formatted(.dateTime.month(.abbreviated).day().year()))"
+        case .month:
+            return anchor.formatted(.dateTime.month(.wide).year())
         }
     }
 
     private func step(_ direction: Int) {
-        anchor = calendar.date(byAdding: kind == .day ? .day : .weekOfYear, value: direction, to: anchor) ?? anchor
+        anchor = calendar.date(byAdding: kind.period, value: direction, to: anchor) ?? anchor
     }
 
     // MARK: Summary
@@ -148,7 +150,7 @@ struct DashboardView: View {
             }
             .chartYAxis(kind == .day ? .hidden : .automatic)
             .chartLegend(.hidden)
-            .frame(height: kind == .day ? 56 : 230)
+            .frame(height: timelineHeight(r))
             .chartOverlay { proxy in
                 GeometryReader { geo in
                     Rectangle().fill(.clear).contentShape(Rectangle())
@@ -172,6 +174,15 @@ struct DashboardView: View {
         }
     }
 
+    /// One thin strip for a day; a row per day for a week or month.
+    private func timelineHeight(_ r: Report) -> CGFloat {
+        switch kind {
+        case .day: 56
+        case .week: 230
+        case .month: CGFloat(r.rows.count) * 20 + 30
+        }
+    }
+
     // MARK: Hourly / daily distribution
 
     private func distribution(_ r: Report) -> some View {
@@ -179,7 +190,7 @@ struct DashboardView: View {
             Text(kind == .day ? "Activity by hour" : "Activity by day").font(.headline)
             Chart(r.buckets) { b in
                 BarMark(
-                    x: .value("Time", b.bucket, unit: kind == .day ? .hour : .day),
+                    x: .value("Time", b.bucket, unit: kind.bucketUnit),
                     y: .value(kind == .day ? "Minutes" : "Hours", kind == .day ? b.duration / 60 : b.duration / 3600)
                 )
                 .foregroundStyle(by: .value("App", b.group))
@@ -193,10 +204,15 @@ struct DashboardView: View {
                         AxisGridLine()
                         AxisValueLabel(format: .dateTime.hour())
                     }
-                } else {
+                } else if kind == .week {
                     AxisMarks(values: .stride(by: .day)) { _ in
                         AxisGridLine()
                         AxisValueLabel(format: .dateTime.weekday(.abbreviated).day(), centered: true)
+                    }
+                } else {
+                    AxisMarks(values: .stride(by: .day)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.day(), centered: true)
                     }
                 }
             }
@@ -240,7 +256,7 @@ struct DashboardView: View {
         let origin = geo[frame].origin
         let point = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
         guard let (date, value) = proxy.value(at: point, as: (Date, Double).self), value >= 0,
-              let bucket = calendar.dateInterval(of: kind == .day ? .hour : .day, for: date)?.start else { return nil }
+              let bucket = calendar.dateInterval(of: kind.bucketUnit, for: date)?.start else { return nil }
 
         let segments = r.buckets.filter { $0.bucket == bucket }   // already in stacking order
         let total = segments.reduce(0) { $0 + $1.duration }
@@ -261,7 +277,7 @@ struct DashboardView: View {
         case .day:
             let end = calendar.date(byAdding: .hour, value: 1, to: bucket) ?? bucket
             return "\(bucket.formatted(date: .omitted, time: .shortened))–\(end.formatted(date: .omitted, time: .shortened))"
-        case .week:
+        case .week, .month:
             return bucket.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
         }
     }

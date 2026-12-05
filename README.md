@@ -9,8 +9,8 @@ where your day went in a dashboard. Everything stays on your Mac in a single SQL
 - **Automatic tracking** of the frontmost app and focused window title (5 s heartbeats, plus instant updates on app switches).
 - **Away detection**: no keyboard/mouse input for *N* minutes (default 3), screen locked, display asleep or Mac asleep → not counted. Idle time is trimmed back to your last input.
 - **Menu bar**: today's active time, current app, top apps, pause/resume.
-- **Dashboard** (day or week): active time, active span / daily average, timeline (hover for details), activity by hour/day stacked by app, app list with share of time, window titles per app.
-- **CSV export** of the selected day/week.
+- **Dashboard** (day, week or month): active time, active span / daily average, timeline (hover for details), activity by hour/day stacked by app, app list with share of time, window titles per app.
+- **CSV export** of the selected day, week or month.
 - **Settings**: window titles on/off, away threshold, menu bar time, launch at login, delete all data.
 
 ## Build & install
