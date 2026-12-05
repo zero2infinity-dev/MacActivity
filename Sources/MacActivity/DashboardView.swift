@@ -11,6 +11,7 @@ struct DashboardView: View {
     @ViewState private var selectedApp: String?
     @ViewState private var hovered: TimelineBlock?
     @ViewState private var barHover: BarHover?
+    @ViewState private var hoveredDay: Date?
 
     private var calendar: Calendar { .current }
 
@@ -26,7 +27,7 @@ struct DashboardView: View {
                 header
                 if let report {
                     summary(report)
-                    timeline(report)
+                    if kind == .year { heatmap(report) } else { timeline(report) }
                     distribution(report)
                     HStack(alignment: .top, spacing: 18) {
                         appsList(report)
@@ -58,7 +59,7 @@ struct DashboardView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 200)
+            .frame(width: 260)
 
             Button { step(-1) } label: { Image(systemName: "chevron.left") }
             Button { step(1) } label: { Image(systemName: "chevron.right") }
@@ -87,6 +88,8 @@ struct DashboardView: View {
             return "\(interval.start.formatted(.dateTime.month(.abbreviated).day())) – \(last.formatted(.dateTime.month(.abbreviated).day().year()))"
         case .month:
             return anchor.formatted(.dateTime.month(.wide).year())
+        case .year:
+            return anchor.formatted(.dateTime.year())
         }
     }
 
@@ -179,7 +182,24 @@ struct DashboardView: View {
         switch kind {
         case .day: 56
         case .week: 230
-        case .month: CGFloat(r.rows.count) * 20 + 30
+        case .month, .year: CGFloat(r.rows.count) * 20 + 30
+        }
+    }
+
+    // MARK: Year heatmap
+
+    private func heatmap(_ r: Report) -> some View {
+        Card {
+            HStack {
+                Text("Daily activity").font(.headline)
+                Spacer()
+                if let d = hoveredDay {
+                    Text("\(d.formatted(.dateTime.weekday(.wide).day().month(.wide)))  ·  \(formatDuration(r.dailyTotals[d] ?? 0))")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            YearHeatmap(interval: r.interval, totals: r.dailyTotals, hovered: $hoveredDay)
         }
     }
 
@@ -187,7 +207,7 @@ struct DashboardView: View {
 
     private func distribution(_ r: Report) -> some View {
         Card {
-            Text(kind == .day ? "Activity by hour" : "Activity by day").font(.headline)
+            Text(kind == .day ? "Activity by hour" : kind == .year ? "Activity by month" : "Activity by day").font(.headline)
             Chart(r.buckets) { b in
                 BarMark(
                     x: .value("Time", b.bucket, unit: kind.bucketUnit),
@@ -209,10 +229,15 @@ struct DashboardView: View {
                         AxisGridLine()
                         AxisValueLabel(format: .dateTime.weekday(.abbreviated).day(), centered: true)
                     }
-                } else {
+                } else if kind == .month {
                     AxisMarks(values: .stride(by: .day)) { _ in
                         AxisGridLine()
                         AxisValueLabel(format: .dateTime.day(), centered: true)
+                    }
+                } else {
+                    AxisMarks(values: .stride(by: .month)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.month(.abbreviated), centered: true)
                     }
                 }
             }
@@ -279,6 +304,8 @@ struct DashboardView: View {
             return "\(bucket.formatted(date: .omitted, time: .shortened))–\(end.formatted(date: .omitted, time: .shortened))"
         case .week, .month:
             return bucket.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
+        case .year:
+            return bucket.formatted(.dateTime.month(.wide).year())
         }
     }
 
@@ -437,6 +464,80 @@ struct BarTooltip: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 0.5))
         .shadow(color: .black.opacity(0.15), radius: 6, y: 2)
+    }
+}
+
+/// GitHub-style grid: one column per week, one cell per day, darker = more active time.
+struct YearHeatmap: View {
+    let interval: DateInterval
+    let totals: [Date: TimeInterval]
+    @Binding var hovered: Date?
+    @ViewState private var width: CGFloat = 800
+
+    private let calendar = Calendar.current
+    private let spacing: CGFloat = 3
+    private let labelWidth: CGFloat = 32
+    private let headerHeight: CGFloat = 16
+
+    /// Each column holds the 7 day starts of one week.
+    private var weeks: [[Date]] {
+        var result: [[Date]] = []
+        guard var weekStart = calendar.dateInterval(of: .weekOfYear, for: interval.start)?.start else { return [] }
+        while weekStart < interval.end {
+            result.append((0..<7).map { calendar.date(byAdding: .day, value: $0, to: weekStart)! })
+            weekStart = calendar.date(byAdding: .weekOfYear, value: 1, to: weekStart)!
+        }
+        return result
+    }
+
+    private func inRange(_ d: Date) -> Bool { d >= interval.start && d < interval.end }
+
+    private func color(_ t: TimeInterval, max: TimeInterval) -> Color {
+        t <= 0 ? Color.primary.opacity(0.07) : Color.accentColor.opacity(0.2 + 0.8 * min(1, t / max))
+    }
+
+    var body: some View {
+        let weeks = self.weeks
+        let maxTotal = max(totals.values.max() ?? 0, 1)
+        // Cells fill the width, up to a comfortable maximum; the height follows.
+        let byWidth = (width - labelWidth - spacing * CGFloat(weeks.count - 1)) / CGFloat(max(weeks.count, 1))
+        let cell = max(4, min(byWidth, 26))
+        let height = headerHeight + 7 * cell + 6 * spacing
+        Canvas { ctx, _ in
+                let symbols = calendar.shortWeekdaySymbols
+                for row in [1, 3, 5] {
+                    let name = symbols[(calendar.firstWeekday - 1 + row) % 7]
+                    let y = headerHeight + CGFloat(row) * (cell + spacing) + cell / 2
+                    ctx.draw(Text(name).font(.caption2).foregroundStyle(.secondary), at: CGPoint(x: 0, y: y), anchor: .leading)
+                }
+                for (col, week) in weeks.enumerated() {
+                    let x = labelWidth + CGFloat(col) * (cell + spacing)
+                    if let first = week.first(where: { inRange($0) && calendar.component(.day, from: $0) == 1 }) {
+                        ctx.draw(Text(first.formatted(.dateTime.month(.abbreviated))).font(.caption2).foregroundStyle(.secondary),
+                                 at: CGPoint(x: x, y: 0), anchor: .topLeading)
+                    }
+                    for (row, day) in week.enumerated() where inRange(day) {
+                        let rect = CGRect(x: x, y: headerHeight + CGFloat(row) * (cell + spacing), width: cell, height: cell)
+                        let path = Path(roundedRect: rect, cornerRadius: min(3, cell / 4))
+                        ctx.fill(path, with: .color(color(totals[day] ?? 0, max: maxTotal)))
+                        if day == hovered { ctx.stroke(path, with: .color(.primary), lineWidth: 1.5) }
+                    }
+                }
+            }
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                guard case .active(let p) = phase, p.x >= labelWidth, p.y >= headerHeight else { hovered = nil; return }
+                let col = Int((p.x - labelWidth) / (cell + spacing))
+                let row = Int((p.y - headerHeight) / (cell + spacing))
+                if weeks.indices.contains(col), (0..<7).contains(row), inRange(weeks[col][row]) {
+                    hovered = weeks[col][row]
+                } else {
+                    hovered = nil
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
     }
 }
 

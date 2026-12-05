@@ -4,6 +4,7 @@ enum RangeKind: String, CaseIterable, Identifiable {
     case day = "Day"
     case week = "Week"
     case month = "Month"
+    case year = "Year"
     var id: Self { self }
     /// The calendar period one page of the dashboard covers.
     var period: Calendar.Component {
@@ -11,10 +12,17 @@ enum RangeKind: String, CaseIterable, Identifiable {
         case .day: .day
         case .week: .weekOfYear
         case .month: .month
+        case .year: .year
         }
     }
-    /// Bar chart bucket size: hours for a day, days otherwise.
-    var bucketUnit: Calendar.Component { self == .day ? .hour : .day }
+    /// Bar chart bucket size.
+    var bucketUnit: Calendar.Component {
+        switch self {
+        case .day: .hour
+        case .week, .month: .day
+        case .year: .month
+        }
+    }
 }
 
 struct AppUsage: Identifiable {
@@ -68,6 +76,8 @@ struct Report {
     let rows: [String]
     let blocks: [TimelineBlock]
     let activeDays: Int
+    /// Active time per day, keyed by start of day.
+    let dailyTotals: [Date: TimeInterval]
     private let topApps: Set<String>
 
     init(events: [ActivityEvent], interval: DateInterval, kind: RangeKind, calendar: Calendar = .current) {
@@ -118,9 +128,11 @@ struct Report {
         // Timeline: one row per day, x = hour of day.
         var rows: [String] = []
         var dayStarts: [Date] = []
+        var dayIndex: [Date: Int] = [:]
         let rowFormat: Date.FormatStyle = .dateTime.weekday(.abbreviated).day().month(.abbreviated)
         var day = calendar.startOfDay(for: interval.start)
         while day < interval.end {
+            dayIndex[day] = dayStarts.count
             dayStarts.append(day)
             rows.append(day.formatted(rowFormat))
             day = calendar.date(byAdding: .day, value: 1, to: day)!
@@ -128,15 +140,15 @@ struct Report {
         self.rows = rows
 
         var blocks: [TimelineBlock] = []
-        var daysWithActivity = Set<Date>()
+        var daily: [Date: TimeInterval] = [:]
         for e in events {
             var cursor = e.start
             while cursor < e.end {
                 let dayStart = calendar.startOfDay(for: cursor)
                 let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart)!
                 let segEnd = min(e.end, dayEnd)
-                if let idx = dayStarts.firstIndex(of: dayStart) {
-                    daysWithActivity.insert(dayStart)
+                if let idx = dayIndex[dayStart] {
+                    daily[dayStart, default: 0] += segEnd.timeIntervalSince(cursor)
                     let row = rows[idx]
                     let endHour = segEnd.timeIntervalSince(dayStart) / 3600
                     if let last = blocks.last, last.row == row, last.app == e.app, cursor.timeIntervalSince(last.end) < 60 {
@@ -158,7 +170,8 @@ struct Report {
             }
         }
         self.blocks = blocks
-        activeDays = daysWithActivity.count
+        dailyTotals = daily
+        activeDays = daily.count
     }
 
     var firstActivity: Date? { events.first?.start }
