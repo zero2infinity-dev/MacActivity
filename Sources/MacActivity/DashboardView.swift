@@ -29,6 +29,7 @@ struct DashboardView: View {
                     summary(report)
                     if kind == .year { heatmap(report) } else { timeline(report) }
                     distribution(report)
+                    if kind != .day { dailyAverages(report) }
                     HStack(alignment: .top, spacing: 18) {
                         appsList(report)
                         titlesList(report)
@@ -317,6 +318,48 @@ struct DashboardView: View {
         return CGPoint(x: x, y: y)
     }
 
+    // MARK: Daily average per app
+
+    private func dailyAverages(_ r: Report) -> some View {
+        let days = Double(max(r.activeDays, 1))
+        let shown = Array(r.apps.prefix(16))
+        let maxAverage = (shown.first?.duration ?? 1) / days
+        return Card {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Daily average by app").font(.headline)
+                Spacer()
+                Text("Over \(r.activeDays) active day\(r.activeDays == 1 ? "" : "s")")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            if shown.isEmpty {
+                Text("No activity recorded.").foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 28), GridItem(.flexible())], alignment: .leading, spacing: 10) {
+                ForEach(shown) { app in
+                    HStack(spacing: 10) {
+                        AppIcon(bundleID: app.bundleID, size: 20)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(app.app).lineLimit(1)
+                                Spacer()
+                                Text("\(formatDuration(app.duration / days)) / day")
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                Text(percent(app.duration, of: r.total))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 40, alignment: .trailing)
+                            }
+                            UsageBar(fraction: app.duration / days / maxAverage, color: r.color(for: app.app))
+                        }
+                    }
+                    .font(.callout)
+                }
+            }
+        }
+    }
+
     // MARK: Lists
 
     private func appsList(_ r: Report) -> some View {
@@ -499,26 +542,26 @@ struct YearHeatmap: View {
     var body: some View {
         let weeks = self.weeks
         let maxTotal = max(totals.values.max() ?? 0, 1)
-        // Cells fill the width, up to a comfortable maximum; the height follows.
-        let byWidth = (width - labelWidth - spacing * CGFloat(weeks.count - 1)) / CGFloat(max(weeks.count, 1))
-        let cell = max(4, min(byWidth, 26))
-        let height = headerHeight + 7 * cell + 6 * spacing
+        // Columns always fill the width; rows stop growing at a comfortable height.
+        let cellW = max(4, (width - labelWidth - spacing * CGFloat(weeks.count - 1)) / CGFloat(max(weeks.count, 1)))
+        let cellH = min(cellW, 24)
+        let height = headerHeight + 7 * cellH + 6 * spacing
         Canvas { ctx, _ in
                 let symbols = calendar.shortWeekdaySymbols
                 for row in [1, 3, 5] {
                     let name = symbols[(calendar.firstWeekday - 1 + row) % 7]
-                    let y = headerHeight + CGFloat(row) * (cell + spacing) + cell / 2
+                    let y = headerHeight + CGFloat(row) * (cellH + spacing) + cellH / 2
                     ctx.draw(Text(name).font(.caption2).foregroundStyle(.secondary), at: CGPoint(x: 0, y: y), anchor: .leading)
                 }
                 for (col, week) in weeks.enumerated() {
-                    let x = labelWidth + CGFloat(col) * (cell + spacing)
+                    let x = labelWidth + CGFloat(col) * (cellW + spacing)
                     if let first = week.first(where: { inRange($0) && calendar.component(.day, from: $0) == 1 }) {
                         ctx.draw(Text(first.formatted(.dateTime.month(.abbreviated))).font(.caption2).foregroundStyle(.secondary),
                                  at: CGPoint(x: x, y: 0), anchor: .topLeading)
                     }
                     for (row, day) in week.enumerated() where inRange(day) {
-                        let rect = CGRect(x: x, y: headerHeight + CGFloat(row) * (cell + spacing), width: cell, height: cell)
-                        let path = Path(roundedRect: rect, cornerRadius: min(3, cell / 4))
+                        let rect = CGRect(x: x, y: headerHeight + CGFloat(row) * (cellH + spacing), width: cellW, height: cellH)
+                        let path = Path(roundedRect: rect, cornerRadius: min(3, cellH / 4))
                         ctx.fill(path, with: .color(color(totals[day] ?? 0, max: maxTotal)))
                         if day == hovered { ctx.stroke(path, with: .color(.primary), lineWidth: 1.5) }
                     }
@@ -527,8 +570,8 @@ struct YearHeatmap: View {
             .contentShape(Rectangle())
             .onContinuousHover { phase in
                 guard case .active(let p) = phase, p.x >= labelWidth, p.y >= headerHeight else { hovered = nil; return }
-                let col = Int((p.x - labelWidth) / (cell + spacing))
-                let row = Int((p.y - headerHeight) / (cell + spacing))
+                let col = Int((p.x - labelWidth) / (cellW + spacing))
+                let row = Int((p.y - headerHeight) / (cellH + spacing))
                 if weeks.indices.contains(col), (0..<7).contains(row), inRange(weeks[col][row]) {
                     hovered = weeks[col][row]
                 } else {
