@@ -560,7 +560,11 @@ struct YearHeatmap: View {
                                  at: CGPoint(x: x, y: 0), anchor: .topLeading)
                     }
                     for (row, day) in week.enumerated() where inRange(day) {
-                        let rect = CGRect(x: x, y: headerHeight + CGFloat(row) * (cellH + spacing), width: cellW, height: cellH)
+                        // Snap edges to whole points so cells and gaps stay crisp.
+                        let y = headerHeight + CGFloat(row) * (cellH + spacing)
+                        let rect = CGRect(x: x.rounded(), y: y.rounded(),
+                                          width: (x + cellW).rounded() - x.rounded(),
+                                          height: (y + cellH).rounded() - y.rounded())
                         let path = Path(roundedRect: rect, cornerRadius: min(3, cellH / 4))
                         ctx.fill(path, with: .color(color(totals[day] ?? 0, max: maxTotal)))
                         if day == hovered { ctx.stroke(path, with: .color(.primary), lineWidth: 1.5) }
@@ -570,9 +574,13 @@ struct YearHeatmap: View {
             .contentShape(Rectangle())
             .onContinuousHover { phase in
                 guard case .active(let p) = phase, p.x >= labelWidth, p.y >= headerHeight else { hovered = nil; return }
-                let col = Int((p.x - labelWidth) / (cellW + spacing))
-                let row = Int((p.y - headerHeight) / (cellH + spacing))
-                if weeks.indices.contains(col), (0..<7).contains(row), inRange(weeks[col][row]) {
+                let dx = p.x - labelWidth, dy = p.y - headerHeight
+                let col = Int(dx / (cellW + spacing))
+                let row = Int(dy / (cellH + spacing))
+                // Ignore the gaps between cells.
+                let inCell = dx.truncatingRemainder(dividingBy: cellW + spacing) < cellW
+                    && dy.truncatingRemainder(dividingBy: cellH + spacing) < cellH
+                if inCell, weeks.indices.contains(col), (0..<7).contains(row), inRange(weeks[col][row]) {
                     hovered = weeks[col][row]
                 } else {
                     hovered = nil
