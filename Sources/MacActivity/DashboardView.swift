@@ -542,9 +542,9 @@ struct YearHeatmap: View {
     var body: some View {
         let weeks = self.weeks
         let maxTotal = max(totals.values.max() ?? 0, 1)
-        // Columns always fill the width; rows stop growing at a comfortable height.
+        // Square cells sized so the columns fill the width; the height follows.
         let cellW = max(4, (width - labelWidth - spacing * CGFloat(weeks.count - 1)) / CGFloat(max(weeks.count, 1)))
-        let cellH = min(cellW, 24)
+        let cellH = cellW
         let height = headerHeight + 7 * cellH + 6 * spacing
         Canvas { ctx, _ in
                 let symbols = calendar.shortWeekdaySymbols
