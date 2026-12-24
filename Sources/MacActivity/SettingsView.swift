@@ -7,6 +7,7 @@ struct SettingsView: View {
     @ObservedObject private var exclusions = Exclusions.shared
     @AppStorage("trackTitles") private var trackTitles = true
     @AppStorage("afkMinutes") private var afkMinutes = 3.0
+    @AppStorage("countMedia") private var countMedia = true
     @AppStorage("showMenuBarTime") private var showMenuBarTime = true
     @ViewState private var launchAtLogin = SMAppService.mainApp.status == .enabled
     @ViewState private var confirmDelete = false
@@ -25,6 +26,10 @@ struct SettingsView: View {
                 }
                 Stepper(value: $afkMinutes, in: 1...30, step: 1) {
                     Text("Mark as away after \(Int(afkMinutes)) min without input")
+                }
+                Toggle(isOn: $countMedia) {
+                    Text("Count calls and video as active")
+                    Text("While a video plays in the app in front, or you're on a call.")
                 }
             }
 

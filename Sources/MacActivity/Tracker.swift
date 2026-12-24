@@ -38,6 +38,8 @@ final class Tracker: ObservableObject {
     private var timer: Timer?
     private var screenLocked = false
     private var screensAsleep = false
+    /// Last time a call or video was seen while there was no input.
+    private var lastMedia = Date.distantPast
 
     /// Apps that mean "nobody is using the Mac".
     private static let ignoredBundles: Set<String> = [
@@ -54,6 +56,10 @@ final class Tracker: ObservableObject {
         UserDefaults.standard.object(forKey: "trackTitles") as? Bool ?? true
     }
 
+    private var countMedia: Bool {
+        UserDefaults.standard.object(forKey: "countMedia") as? Bool ?? true
+    }
+
     // MARK: Lifecycle
 
     func start() {
@@ -67,7 +73,7 @@ final class Tracker: ObservableObject {
 
         let ws = NSWorkspace.shared.notificationCenter
         observe(ws, NSWorkspace.didActivateApplicationNotification) { $0.poll() }
-        observe(ws, NSWorkspace.willSleepNotification) { $0.finishEvent(at: Self.lastInput()) }
+        observe(ws, NSWorkspace.willSleepNotification) { $0.finishEvent(at: $0.lastPresence(now: Date())) }
         observe(ws, NSWorkspace.didWakeNotification) { $0.poll() }
         observe(ws, NSWorkspace.screensDidSleepNotification) { $0.screensAsleep = true; $0.poll() }
         observe(ws, NSWorkspace.screensDidWakeNotification) { $0.screensAsleep = false; $0.poll() }
@@ -105,10 +111,15 @@ final class Tracker: ObservableObject {
         }
 
         let now = Date()
-        // Whenever the user is away, recorded time ends at their last keyboard/mouse input.
-        let lastInput = Self.lastInput(now: now)
+        // Whenever the user is away, recorded time ends when they were last known to be there.
+        if !paused, !screenLocked, !screensAsleep, countMedia, Self.idleTime() >= pollInterval,
+           let front = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+           MediaPresence.snapshot().isPresent(front: front) {
+            lastMedia = now
+        }
+        let lastPresence = lastPresence(now: now)
         if screenLocked || screensAsleep {
-            finishEvent(at: lastInput)
+            finishEvent(at: lastPresence)
             setAway(true)
             return
         }
@@ -118,8 +129,8 @@ final class Tracker: ObservableObject {
             setExcluded(false)
             return
         }
-        if now.timeIntervalSince(lastInput) >= afkThreshold {
-            finishEvent(at: lastInput)
+        if now.timeIntervalSince(lastPresence) >= afkThreshold {
+            finishEvent(at: lastPresence)
             setAway(true)
             return
         }
@@ -131,7 +142,7 @@ final class Tracker: ObservableObject {
         }
         let bundleID = app.bundleIdentifier ?? ""
         if Self.ignoredBundles.contains(bundleID) {
-            finishEvent(at: lastInput)
+            finishEvent(at: lastPresence)
             setAway(true)
             return
         }
@@ -155,7 +166,7 @@ final class Tracker: ObservableObject {
             return
         }
 
-        if recorder.record(app: name, bundleID: bundleID, title: title, at: now, lastInput: lastInput) {
+        if recorder.record(app: name, bundleID: bundleID, title: title, at: now, lastPresence: lastPresence) {
             current = CurrentActivity(app: name, bundleID: bundleID, title: title, since: now)
         }
         refreshToday()
@@ -205,8 +216,9 @@ final class Tracker: ObservableObject {
 
     // MARK: System queries
 
-    static func lastInput(now: Date = Date()) -> Date {
-        now.addingTimeInterval(-idleTime())
+    /// The last keyboard/mouse input, or the last moment of a call or video if that was later.
+    private func lastPresence(now: Date) -> Date {
+        max(now.addingTimeInterval(-Self.idleTime()), min(lastMedia, now))
     }
 
     /// Seconds since the last keyboard / mouse / trackpad input.
