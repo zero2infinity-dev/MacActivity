@@ -44,12 +44,20 @@ final class EventRecorder {
         return true
     }
 
+    /// Closes the open event because something that isn't recorded took over. Unlike after
+    /// `finish`, its time can still be trimmed if the user turns out to have been away.
+    func close(at date: Date) {
+        guard openKey != nil, let open = recent.last else { return }
+        // Time since the last sample counts too, unless there was a gap.
+        let end = max(open.end, min(date, open.end.addingTimeInterval(maxGap)))
+        recent[recent.count - 1].end = end
+        db.updateEnd(id: open.id, end: end)
+        openKey = nil
+    }
+
     /// Closes the open event and removes any time recorded after `date`.
     func finish(at date: Date) {
-        if openKey != nil, let open = recent.last {
-            // Time since the last sample counts too, unless there was a gap.
-            recent[recent.count - 1].end = max(open.end, min(date, open.end.addingTimeInterval(maxGap)))
-        }
+        close(at: date)
         for e in recent {
             if e.start >= date {
                 db.delete(id: e.id)
@@ -58,7 +66,6 @@ final class EventRecorder {
             }
         }
         recent.removeAll()
-        openKey = nil
     }
 
     /// Closed events that ended before the last input are settled. The open one is always kept.

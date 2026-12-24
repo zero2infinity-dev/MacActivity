@@ -515,10 +515,30 @@ struct DashboardView: View {
                     .font(.callout)
                 }
             }
+            totalRow(r, hidden: r.apps.count - shown.count) {
+                Text("\(formatDuration(r.total / days)) / day")
+            }
         }
     }
 
     // MARK: Lists
+
+    /// Closes an app list. The total covers every app, including those the list leaves out.
+    @ViewBuilder
+    private func totalRow(_ r: Report, hidden: Int, @ViewBuilder value: () -> some View) -> some View {
+        if !r.apps.isEmpty {
+            Divider()
+            HStack(spacing: 8) {
+                Text("Total").fontWeight(.semibold)
+                if hidden > 0 {
+                    Text("including \(hidden) more app\(hidden == 1 ? "" : "s")").foregroundStyle(.secondary)
+                }
+                Spacer()
+                value().fontWeight(.semibold).monospacedDigit()
+            }
+            .font(.callout)
+        }
+    }
 
     private func appsList(_ r: Report) -> some View {
         Card {
@@ -527,7 +547,8 @@ struct DashboardView: View {
                 Text("No activity recorded.").foregroundStyle(.secondary)
             }
             let maxDuration = r.apps.first?.duration ?? 1
-            ForEach(r.apps.prefix(30)) { app in
+            let shown = r.apps.prefix(30)
+            ForEach(shown) { app in
                 let selected = selectedApp == app.app
                 Button {
                     selectedApp = selected ? nil : app.app
@@ -556,6 +577,10 @@ struct DashboardView: View {
                 }
                 .buttonStyle(.plain)
             }
+            totalRow(r, hidden: r.apps.count - shown.count) {
+                Text(formatDuration(r.total))
+            }
+            .padding(.horizontal, 6)
         }
     }
 

@@ -19,6 +19,8 @@ final class Tracker: ObservableObject {
 
     @Published private(set) var current: CurrentActivity?
     @Published private(set) var isAway = false
+    /// The current app or window is excluded, so nothing is being recorded.
+    @Published private(set) var isExcluded = false
     @Published private(set) var revision = 0
     /// Changes when recorded history is deleted, so cached reports must be dropped.
     @Published private(set) var dataGeneration = 0
@@ -113,6 +115,7 @@ final class Tracker: ObservableObject {
         if paused {
             finishEvent(at: now)
             setAway(false)
+            setExcluded(false)
             return
         }
         if now.timeIntervalSince(lastInput) >= afkThreshold {
@@ -133,7 +136,25 @@ final class Tracker: ObservableObject {
             return
         }
         let name = app.localizedName ?? (bundleID.isEmpty ? "Unknown" : bundleID)
-        let title = (trackTitles && accessibilityGranted) ? Self.windowTitle(pid: app.processIdentifier) : ""
+
+        let exclusions = Exclusions.shared
+        var rule = exclusions.rule(for: bundleID)
+        var title = ""
+        if rule != .ignore, accessibilityGranted {
+            let windowTitle = Self.windowTitle(pid: app.processIdentifier)
+            if exclusions.privateWindows != .full, PrivateWindows.isPrivate(title: windowTitle, bundleID: bundleID, pid: app.processIdentifier) {
+                rule = exclusions.privateWindows
+            }
+            if trackTitles, rule == .full { title = windowTitle }
+        }
+        setExcluded(rule == .ignore)
+        if rule == .ignore {
+            recorder.close(at: now)
+            current = nil
+            refreshToday()
+            return
+        }
+
         if recorder.record(app: name, bundleID: bundleID, title: title, at: now, lastInput: lastInput) {
             current = CurrentActivity(app: name, bundleID: bundleID, title: title, since: now)
         }
@@ -148,7 +169,12 @@ final class Tracker: ObservableObject {
         refreshToday()
     }
 
+    private func setExcluded(_ excluded: Bool) {
+        if excluded != isExcluded { isExcluded = excluded }
+    }
+
     private func setAway(_ away: Bool) {
+        if away { setExcluded(false) }
         if away != isAway { isAway = away }
     }
 

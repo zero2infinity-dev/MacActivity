@@ -12,6 +12,7 @@ where your day went in a dashboard. Everything stays on your Mac in a single SQL
 - **Dashboard** (day, week, month or year; the year view shows a daily heatmap): active time, active span / daily average, timeline (hover for details), activity by hour/day stacked by app, daily average and share per app (week/month/year), app list with share of time, window titles per app.
 - **Getting around**: click a heatmap day or a bar to open it, click the date to pick another, or step with ← and →.
 - **Comparison** with the previous day, week, month or year. While a period is in progress, it's compared with the same point in the previous one. Shown once the whole previous period has been tracked.
+- **Exclusions**: leave apps out entirely or just their window titles. Private browser windows are skipped by default (Safari, Chrome, Edge, Brave and Firefox, in English, with Accessibility access).
 - **CSV export** of the selected period.
 - **Settings**: window titles on/off, away threshold, menu bar time, launch at login, delete all data.
 

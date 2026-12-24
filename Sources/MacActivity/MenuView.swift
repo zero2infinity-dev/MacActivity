@@ -63,6 +63,8 @@ struct MenuView: View {
             Label("Tracking paused", systemImage: "pause.circle").foregroundStyle(.secondary)
         } else if tracker.isAway {
             Label("Away", systemImage: "moon.zzz").foregroundStyle(.secondary)
+        } else if tracker.isExcluded {
+            Label("Not recording this app or window", systemImage: "eye.slash").foregroundStyle(.secondary)
         } else if let current = tracker.current {
             HStack(spacing: 8) {
                 AppIcon(bundleID: current.bundleID, size: 26)

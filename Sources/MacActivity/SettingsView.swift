@@ -1,8 +1,10 @@
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var tracker: Tracker
+    @ObservedObject private var exclusions = Exclusions.shared
     @AppStorage("trackTitles") private var trackTitles = true
     @AppStorage("afkMinutes") private var afkMinutes = 3.0
     @AppStorage("showMenuBarTime") private var showMenuBarTime = true
@@ -24,6 +26,51 @@ struct SettingsView: View {
                 Stepper(value: $afkMinutes, in: 1...30, step: 1) {
                     Text("Mark as away after \(Int(afkMinutes)) min without input")
                 }
+            }
+
+            Section {
+                Picker("Private browser windows", selection: $exclusions.privateWindows) {
+                    Text("Don't track").tag(TrackingRule.ignore)
+                    Text("Don't record titles").tag(TrackingRule.noTitle)
+                    Text("Record normally").tag(TrackingRule.full)
+                }
+                ForEach($exclusions.apps) { $entry in
+                    HStack(spacing: 8) {
+                        AppIcon(bundleID: entry.bundleID, size: 20)
+                        Text(entry.name).lineLimit(1)
+                        Spacer()
+                        Picker("Rule for \(entry.name)", selection: $entry.rule) {
+                            Text("Don't track").tag(TrackingRule.ignore)
+                            Text("Don't record titles").tag(TrackingRule.noTitle)
+                        }
+                        .labelsHidden()
+                        .fixedSize()
+                        Button {
+                            exclusions.apps.removeAll { $0.id == entry.id }
+                        } label: {
+                            Image(systemName: "minus.circle.fill").foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove \(entry.name)")
+                        .accessibilityLabel("Remove \(entry.name)")
+                    }
+                }
+                Menu("Add App…") {
+                    ForEach(addableApps, id: \.bundleIdentifier) { app in
+                        Button(app.localizedName ?? "") {
+                            exclusions.add(bundleID: app.bundleIdentifier ?? "", name: app.localizedName ?? "")
+                        }
+                    }
+                    Divider()
+                    Button("Choose Another App…", action: chooseApp)
+                }
+                .fixedSize()
+            } header: {
+                Text("Exclusions")
+            } footer: {
+                Text("Applies from now on; activity already recorded is kept. Private windows are recognised in Safari, Chrome, Edge, Brave and Firefox, and only with Accessibility permission.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("General") {
@@ -67,5 +114,23 @@ struct SettingsView: View {
         } message: {
             Text("This permanently removes every recorded event. It cannot be undone.")
         }
+    }
+
+    private var addableApps: [NSRunningApplication] {
+        NSWorkspace.shared.runningApplications
+            .filter { app in
+                app.activationPolicy == .regular && app.localizedName != nil && app.bundleIdentifier != nil
+                    && !exclusions.apps.contains { $0.bundleID == app.bundleIdentifier }
+            }
+            .sorted { $0.localizedName!.localizedStandardCompare($1.localizedName!) == .orderedAscending }
+    }
+
+    private func chooseApp() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK, let url = panel.url, let id = Bundle(url: url)?.bundleIdentifier else { return }
+        exclusions.add(bundleID: id, name: FileManager.default.displayName(atPath: url.path))
     }
 }
