@@ -49,7 +49,8 @@ struct BucketUsage: Identifiable {
 
 struct TimelineBlock: Identifiable {
     var id: String { "\(row)|\(start.timeIntervalSince1970)" }
-    let row: String
+    /// Index into `Report.rows`.
+    let row: Int
     let startHour: Double
     var endHour: Double
     let start: Date
@@ -139,9 +140,8 @@ struct Report {
         var blocks: [TimelineBlock] = []
         if kind != .year {
             let rowFormat: Date.FormatStyle = .dateTime.weekday(.abbreviated).day().month(.abbreviated)
-            for d in days {
-                let row = d.day.formatted(rowFormat)
-                rows.append(row)
+            for (row, d) in days.enumerated() {
+                rows.append(d.day.formatted(rowFormat))
                 for b in d.blocks {
                     blocks.append(TimelineBlock(
                         row: row,

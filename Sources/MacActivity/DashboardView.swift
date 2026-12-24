@@ -253,7 +253,9 @@ struct DashboardView: View {
     // MARK: Timeline
 
     private func timeline(_ r: Report) -> some View {
-        Card {
+        // Rows are drawn on a numeric axis so blocks fill them, bar a hairline between days.
+        let gap = r.kind == .day ? 0.125 : 0.04
+        return Card {
             HStack {
                 Text("Timeline").font(.headline)
                 Spacer()
@@ -267,15 +269,15 @@ struct DashboardView: View {
                 RectangleMark(
                     xStart: .value("Start", b.startHour),
                     xEnd: .value("End", b.endHour),
-                    y: .value("Day", b.row),
-                    height: .ratio(0.75)
+                    yStart: .value("Day", Double(b.row) + gap),
+                    yEnd: .value("Day", Double(b.row + 1) - gap)
                 )
                 .foregroundStyle(by: .value("App", b.group))
                 .opacity(hovered == nil || hovered?.id == b.id ? 1 : 0.45)
             }
             .chartForegroundStyleScale(domain: r.groups, range: r.groupColors)
             .chartXScale(domain: 0.0...24.0)
-            .chartYScale(domain: r.rows)
+            .chartYScale(domain: [Double(r.rows.count), 0])
             .chartXAxis {
                 AxisMarks(values: Array(stride(from: 0.0, through: 24.0, by: 2.0))) { value in
                     AxisGridLine()
@@ -284,7 +286,16 @@ struct DashboardView: View {
                     }
                 }
             }
-            .chartYAxis(r.kind == .day ? .hidden : .automatic)
+            .chartYAxis {
+                if r.kind != .day {
+                    AxisMarks(values: Array(0...r.rows.count)) { _ in AxisGridLine() }
+                    AxisMarks(preset: .aligned, position: .leading, values: r.rows.indices.map { Double($0) + 0.5 }) { value in
+                        AxisValueLabel {
+                            if let y = value.as(Double.self), r.rows.indices.contains(Int(y)) { Text(r.rows[Int(y)]) }
+                        }
+                    }
+                }
+            }
             .chartLegend(.hidden)
             .frame(height: timelineHeight(r))
             .chartOverlay { proxy in
@@ -296,7 +307,8 @@ struct DashboardView: View {
                                 guard let frame = proxy.plotFrame else { return }
                                 let origin = geo[frame].origin
                                 let point = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
-                                if let (hour, row) = proxy.value(at: point, as: (Double, String).self) {
+                                if let (hour, y) = proxy.value(at: point, as: (Double, Double).self) {
+                                    let row = Int(y.rounded(.down))
                                     hovered = r.blocks.first { $0.row == row && $0.startHour <= hour && hour <= $0.endHour }
                                 } else {
                                     hovered = nil
