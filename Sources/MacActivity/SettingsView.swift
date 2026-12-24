@@ -30,9 +30,9 @@ struct SettingsView: View {
 
             Section {
                 Picker("Private browser windows", selection: $exclusions.privateWindows) {
-                    Text("Don't track").tag(TrackingRule.ignore)
-                    Text("Don't record titles").tag(TrackingRule.noTitle)
                     Text("Record normally").tag(TrackingRule.full)
+                    Text("Don't record titles").tag(TrackingRule.noTitle)
+                    Text("Don't track").tag(TrackingRule.ignore)
                 }
                 ForEach($exclusions.apps) { $entry in
                     HStack(spacing: 8) {

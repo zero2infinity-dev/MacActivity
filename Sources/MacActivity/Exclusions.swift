@@ -33,7 +33,7 @@ final class Exclusions: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         apps = defaults.data(forKey: "exclusions").flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
-        privateWindows = defaults.string(forKey: "privateWindows").flatMap(TrackingRule.init) ?? .ignore
+        privateWindows = defaults.string(forKey: "privateWindows").flatMap(TrackingRule.init) ?? .full
     }
 
     func rule(for bundleID: String) -> TrackingRule {
