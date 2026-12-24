@@ -28,11 +28,21 @@ final class Database {
 
     private var db: OpaquePointer?
 
-    init() {
-        try? FileManager.default.createDirectory(at: Self.directory, withIntermediateDirectories: true)
-        let path = Self.fileURL.path
-        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
+    /// A read-only connection expects the database to exist already.
+    init(fileURL: URL = Database.fileURL, readOnly: Bool = false) {
+        let path = fileURL.path
+        if !readOnly {
+            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        let access = readOnly ? SQLITE_OPEN_READWRITE : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+        guard sqlite3_open_v2(path, &db, access | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
             fatalError("MacActivity: could not open database at \(path)")
+        }
+        sqlite3_busy_timeout(db, 1000)
+        if readOnly {
+            // SQLITE_OPEN_READONLY can't open a WAL database unless another connection has it open.
+            exec("PRAGMA query_only=ON")
+            return
         }
         exec("PRAGMA journal_mode=WAL")
         exec("""
@@ -120,6 +130,13 @@ final class Database {
         sqlite3_bind_double(s, 3, lo - Self.maxEventLength)
         guard sqlite3_step(s) == SQLITE_ROW else { return 0 }
         return sqlite3_column_double(s, 0)
+    }
+
+    func firstEventStart() -> Date? {
+        guard let s = prepare("SELECT MIN(start) FROM events") else { return nil }
+        defer { sqlite3_finalize(s) }
+        guard sqlite3_step(s) == SQLITE_ROW, sqlite3_column_type(s, 0) != SQLITE_NULL else { return nil }
+        return Date(timeIntervalSince1970: sqlite3_column_double(s, 0))
     }
 
     func deleteAll() {

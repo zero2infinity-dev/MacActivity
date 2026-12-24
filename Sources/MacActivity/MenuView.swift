@@ -6,6 +6,8 @@ struct MenuView: View {
     @Environment(\.dismiss) private var dismiss
     @ViewState private var report: Report?
 
+    private static let loader = ReportLoader()
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
@@ -76,7 +78,10 @@ struct MenuView: View {
 
     private func reload() {
         guard let today = Calendar.current.dateInterval(of: .day, for: Date()) else { return }
-        report = Report(events: tracker.db.events(in: today), interval: today, kind: .day)
+        let generation = tracker.dataGeneration
+        Task {
+            if let r = await Self.loader.load(kind: .day, interval: today, generation: generation, compare: false) { report = r }
+        }
     }
 
     private func open(_ id: String) {

@@ -20,6 +20,8 @@ final class Tracker: ObservableObject {
     @Published private(set) var current: CurrentActivity?
     @Published private(set) var isAway = false
     @Published private(set) var revision = 0
+    /// Changes when recorded history is deleted, so cached reports must be dropped.
+    @Published private(set) var dataGeneration = 0
     @Published private(set) var todayActive: TimeInterval = 0
     @Published private(set) var accessibilityGranted = AXIsProcessTrusted()
     @Published var paused = UserDefaults.standard.bool(forKey: "paused") {
@@ -191,6 +193,7 @@ final class Tracker: ObservableObject {
     func deleteAllData() {
         finishEvent(at: Date())
         db.deleteAll()
+        dataGeneration += 1
         refreshToday()
         poll()
     }

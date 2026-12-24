@@ -12,6 +12,10 @@ struct DashboardView: View {
     @ViewState private var hovered: TimelineBlock?
     @ViewState private var barHover: BarHover?
     @ViewState private var hoveredDay: Date?
+    @ViewState private var loading: Task<Void, Never>?
+    @ViewState private var pickingDate = false
+
+    private static let loader = ReportLoader()
 
     private var calendar: Calendar { .current }
 
@@ -21,34 +25,79 @@ struct DashboardView: View {
 
     private var isCurrent: Bool { interval.contains(Date()) }
 
+    /// The report on screen is for another period, while the requested one loads.
+    private var isStale: Bool {
+        guard let report else { return false }
+        return report.kind != kind || report.interval != interval
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
                 if let report {
-                    summary(report)
-                    if kind == .year { heatmap(report) } else { timeline(report) }
-                    distribution(report)
-                    if kind != .day { dailyAverages(report) }
-                    HStack(alignment: .top, spacing: 18) {
-                        appsList(report)
-                        titlesList(report)
+                    VStack(alignment: .leading, spacing: 18) {
+                        summary(report)
+                        if report.kind == .year { heatmap(report) } else { timeline(report) }
+                        distribution(report)
+                        if report.kind != .day { dailyAverages(report) }
+                        HStack(alignment: .top, spacing: 18) {
+                            appsList(report)
+                            titlesList(report)
+                        }
                     }
+                    .allowsHitTesting(!isStale)
+                    // The delay keeps quick loads from flickering.
+                    .animation(.easeOut(duration: 0.15).delay(isStale ? 0.2 : 0)) { $0.opacity(isStale ? 0.35 : 1) }
                 }
             }
             .padding(24)
         }
         .frame(minWidth: 900, minHeight: 640)
         .onAppear(perform: reload)
+        .onDisappear { loading?.cancel() }
         .onChange(of: kind) { reload() }
-        .onChange(of: anchor) { reload() }
-        .onChange(of: tracker.revision) { if isCurrent { reload() } }
+        .onChange(of: interval) { reload() }
+        .onChange(of: tracker.dataGeneration) { reload() }
+        .onChange(of: tracker.revision) { refresh() }
     }
 
+    /// Loads the selected period, replacing any load still running.
     private func reload() {
-        let r = Report(events: tracker.db.events(in: interval), interval: interval, kind: kind)
-        if let selectedApp, !r.apps.contains(where: { $0.app == selectedApp }) { self.selectedApp = nil }
-        report = r
+        loading?.cancel()
+        let kind = kind, interval = interval, generation = tracker.dataGeneration
+        loading = Task {
+            let loaded = await Self.loader.load(kind: kind, interval: interval, generation: generation, compare: true)
+            guard !Task.isCancelled else { return }
+            loading = nil
+            guard let r = loaded else { return }
+            if isStale {
+                hovered = nil
+                barHover = nil
+                hoveredDay = nil
+            }
+            if let selectedApp, !r.apps.contains(where: { $0.app == selectedApp }) { self.selectedApp = nil }
+            report = r
+        }
+    }
+
+    /// Picks up new activity. A few seconds don't show in the longer views, so they refresh less often.
+    private func refresh() {
+        guard isCurrent, loading == nil else { return }
+        let minAge: TimeInterval = switch kind {
+        case .day: 0
+        case .week: 15
+        case .month, .year: 60
+        }
+        if let report, Date().timeIntervalSince(report.loadedAt) < minAge { return }
+        reload()
+    }
+
+    /// Opens the day (or month, from the year view's bars) containing `date`.
+    private func show(_ kind: RangeKind, at date: Date) {
+        guard date <= Date() else { return }
+        anchor = date
+        self.kind = kind
     }
 
     // MARK: Header
@@ -63,14 +112,32 @@ struct DashboardView: View {
             .frame(width: 260)
 
             Button { step(-1) } label: { Image(systemName: "chevron.left") }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+                .help("Previous \(kind.rawValue.lowercased()) (←)")
             Button { step(1) } label: { Image(systemName: "chevron.right") }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .help("Next \(kind.rawValue.lowercased()) (→)")
                 .disabled(isCurrent)
             Button("Today") { anchor = Date() }
                 .disabled(isCurrent)
 
-            Text(rangeTitle)
-                .font(.title2.weight(.semibold))
-                .padding(.leading, 6)
+            Button { pickingDate = true } label: {
+                HStack(spacing: 6) {
+                    Text(rangeTitle).font(.title2.weight(.semibold)).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Go to date")
+            .padding(.leading, 6)
+            .popover(isPresented: $pickingDate, arrowEdge: .bottom) {
+                DatePicker("Go to date", selection: $anchor, in: ...Date(), displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+                    .labelsHidden()
+                    .padding(12)
+                    .onChange(of: anchor) { pickingDate = false }
+            }
 
             Spacer()
 
@@ -95,21 +162,86 @@ struct DashboardView: View {
     }
 
     private func step(_ direction: Int) {
-        anchor = calendar.date(byAdding: kind.period, value: direction, to: anchor) ?? anchor
+        // Never past today, so switching to a shorter view can't land in the future.
+        anchor = min(calendar.date(byAdding: kind.period, value: direction, to: anchor) ?? anchor, Date())
     }
 
     // MARK: Summary
 
     private func summary(_ r: Report) -> some View {
-        HStack(spacing: 14) {
-            StatCard(title: "Active time", value: formatDuration(r.total))
-            if kind == .day {
+        let previous = r.previous
+        let average = r.activeDays > 0 ? r.total / Double(r.activeDays) : 0
+        return HStack(spacing: 14) {
+            StatCard(title: "Active time", value: formatDuration(r.total),
+                     change: percentChange(r.total, previous?.total, r), help: comparisonHelp(r, previous?.total))
+            if r.kind == .day {
                 StatCard(title: "Active span", value: span(r))
             } else {
-                StatCard(title: "Daily average", value: formatDuration(r.activeDays > 0 ? r.total / Double(r.activeDays) : 0))
+                StatCard(title: "Daily average", value: formatDuration(average),
+                         change: percentChange(average, previous?.dailyAverage, r), help: comparisonHelp(r, previous?.dailyAverage, unit: " a day"))
             }
-            StatCard(title: "Top app", value: r.apps.first?.app ?? "—")
-            StatCard(title: "Apps used", value: "\(r.apps.count)")
+            StatCard(title: "Top app", value: r.apps.first?.app ?? "—",
+                     change: r.apps.first.flatMap { percentChange($0.duration, previous?.apps[$0.app], r) },
+                     help: comparisonHelp(r, r.apps.first.flatMap { previous?.apps[$0.app] }))
+            StatCard(title: "Apps used", value: "\(r.apps.count)", change: appCountChange(r))
+        }
+    }
+
+    // MARK: Comparison with the previous period
+
+    private func percentChange(_ now: TimeInterval, _ before: TimeInterval?, _ r: Report) -> String? {
+        // Percentages of next to nothing are meaningless.
+        guard let before, before >= 60 else { return nil }
+        let change = Int(((now / before - 1) * 100).rounded())
+        return "\(change > 0 ? "+" : change < 0 ? "−" : "")\(abs(change))% vs \(previousName(r))"
+    }
+
+    private func appCountChange(_ r: Report) -> String? {
+        guard let previous = r.previous, previous.total > 0 else { return nil }
+        let change = r.apps.count - previous.apps.values.filter { $0 >= 1 }.count
+        return "\(change > 0 ? "+" : change < 0 ? "−" : "")\(abs(change)) vs \(previousName(r))"
+    }
+
+    private func previousName(_ r: Report) -> String {
+        let current = r.interval.contains(Date())
+        switch r.kind {
+        case .day: return current ? "yesterday" : "previous day"
+        case .week: return current ? "last week" : "previous week"
+        case .month: return current ? "last month" : "previous month"
+        case .year: return current ? "last year" : "previous year"
+        }
+    }
+
+    private func comparisonHelp(_ r: Report, _ before: TimeInterval?, unit: String = "") -> String {
+        guard let before, let previous = r.previous else { return "" }
+        let soFar = r.interval.contains(Date())
+            ? " up to \(previous.interval.end.formatted(date: .abbreviated, time: .shortened))" : ""
+        return "\(formatDuration(before))\(unit) in the \(previousPeriodName(r.kind))\(soFar)"
+    }
+
+    private func previousPeriodName(_ kind: RangeKind) -> String { "previous \(kind.rawValue.lowercased())" }
+
+    /// Arrow and difference in time for one app. Always takes up its column so rows stay aligned.
+    @ViewBuilder
+    private func appChange(_ app: AppUsage, _ r: Report) -> some View {
+        if let previous = r.previous, previous.total > 0 {
+            let before = previous.apps[app.app] ?? 0
+            let change = app.duration - before
+            Group {
+                if before < 1 {
+                    Text("New")
+                } else if abs(change) >= 60 {
+                    Text("\(Image(systemName: change > 0 ? "arrow.up" : "arrow.down")) \(formatDuration(abs(change)))")
+                } else {
+                    Text("–")
+                }
+            }
+            .font(.caption)
+            .monospacedDigit()
+            .lineLimit(1)
+            .foregroundStyle(.secondary)
+            .frame(width: 72, alignment: .trailing)
+            .help(before < 1 ? "Not used in the \(previousPeriodName(r.kind))" : comparisonHelp(r, before))
         }
     }
 
@@ -152,7 +284,7 @@ struct DashboardView: View {
                     }
                 }
             }
-            .chartYAxis(kind == .day ? .hidden : .automatic)
+            .chartYAxis(r.kind == .day ? .hidden : .automatic)
             .chartLegend(.hidden)
             .frame(height: timelineHeight(r))
             .chartOverlay { proxy in
@@ -180,7 +312,7 @@ struct DashboardView: View {
 
     /// One thin strip for a day; a row per day for a week or month.
     private func timelineHeight(_ r: Report) -> CGFloat {
-        switch kind {
+        switch r.kind {
         case .day: 56
         case .week: 230
         case .month, .year: CGFloat(r.rows.count) * 20 + 30
@@ -200,7 +332,7 @@ struct DashboardView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            YearHeatmap(interval: r.interval, totals: r.dailyTotals, hovered: $hoveredDay)
+            YearHeatmap(interval: r.interval, totals: r.dailyTotals, hovered: $hoveredDay) { show(.day, at: $0) }
         }
     }
 
@@ -208,11 +340,11 @@ struct DashboardView: View {
 
     private func distribution(_ r: Report) -> some View {
         Card {
-            Text(kind == .day ? "Activity by hour" : kind == .year ? "Activity by month" : "Activity by day").font(.headline)
+            Text(r.kind == .day ? "Activity by hour" : r.kind == .year ? "Activity by month" : "Activity by day").font(.headline)
             Chart(r.buckets) { b in
                 BarMark(
-                    x: .value("Time", b.bucket, unit: kind.bucketUnit),
-                    y: .value(kind == .day ? "Minutes" : "Hours", kind == .day ? b.duration / 60 : b.duration / 3600)
+                    x: .value("Time", b.bucket, unit: r.kind.bucketUnit),
+                    y: .value(r.kind == .day ? "Minutes" : "Hours", r.kind == .day ? b.duration / 60 : b.duration / 3600)
                 )
                 .foregroundStyle(by: .value("App", b.group))
                 .opacity(barHover == nil || barHover?.segment.id == b.id ? 1 : 0.4)
@@ -220,17 +352,17 @@ struct DashboardView: View {
             .chartForegroundStyleScale(domain: r.groups, range: r.groupColors)
             .chartXScale(domain: r.interval.start...r.interval.end)
             .chartXAxis {
-                if kind == .day {
+                if r.kind == .day {
                     AxisMarks(values: .stride(by: .hour, count: 2)) { _ in
                         AxisGridLine()
                         AxisValueLabel(format: .dateTime.hour())
                     }
-                } else if kind == .week {
+                } else if r.kind == .week {
                     AxisMarks(values: .stride(by: .day)) { _ in
                         AxisGridLine()
                         AxisValueLabel(format: .dateTime.weekday(.abbreviated).day(), centered: true)
                     }
-                } else if kind == .month {
+                } else if r.kind == .month {
                     AxisMarks(values: .stride(by: .day)) { _ in
                         AxisGridLine()
                         AxisValueLabel(format: .dateTime.day(), centered: true)
@@ -247,7 +379,7 @@ struct DashboardView: View {
                     AxisGridLine()
                     AxisValueLabel {
                         if let v = value.as(Double.self) {
-                            Text(kind == .day ? "\(Int(v))m" : String(format: "%gh", v))
+                            Text(r.kind == .day ? "\(Int(v))m" : String(format: "%gh", v))
                         }
                     }
                 }
@@ -264,8 +396,13 @@ struct DashboardView: View {
                                 barHover = nil
                             }
                         }
+                        .onTapGesture(coordinateSpace: .local) { location in
+                            guard r.kind != .day, let bucket = bucket(at: location, proxy: proxy, geo: geo, report: r) else { return }
+                            show(r.kind == .year ? .month : .day, at: bucket)
+                        }
+                        .pointerStyle(r.kind != .day && barHover != nil ? .link : nil)
                     if let h = barHover {
-                        BarTooltip(hover: h, color: r.color(for: h.segment.group), label: bucketLabel(h.segment.bucket))
+                        BarTooltip(hover: h, color: r.color(for: h.segment.group), label: bucketLabel(h.segment.bucket, r.kind))
                             .fixedSize()
                             .position(tooltipPosition(h.location, in: geo.size))
                             .allowsHitTesting(false)
@@ -276,17 +413,26 @@ struct DashboardView: View {
         }
     }
 
+    /// Start of the bar column under `location` (overlay coordinates), if anything was recorded in it.
+    private func bucket(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy, report r: Report) -> Date? {
+        guard let frame = proxy.plotFrame, geo[frame].contains(location),
+              let date = proxy.value(atX: location.x - geo[frame].origin.x, as: Date.self),
+              let start = calendar.dateInterval(of: r.kind.bucketUnit, for: date)?.start,
+              r.buckets.contains(where: { $0.bucket == start }) else { return nil }
+        return start
+    }
+
     /// Finds the stacked bar segment under `location` (overlay coordinates).
     private func barSegment(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy, report r: Report) -> BarHover? {
         guard let frame = proxy.plotFrame else { return nil }
         let origin = geo[frame].origin
         let point = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
         guard let (date, value) = proxy.value(at: point, as: (Date, Double).self), value >= 0,
-              let bucket = calendar.dateInterval(of: kind.bucketUnit, for: date)?.start else { return nil }
+              let bucket = calendar.dateInterval(of: r.kind.bucketUnit, for: date)?.start else { return nil }
 
         let segments = r.buckets.filter { $0.bucket == bucket }   // already in stacking order
         let total = segments.reduce(0) { $0 + $1.duration }
-        let scale: Double = kind == .day ? 60 : 3600
+        let scale: Double = r.kind == .day ? 60 : 3600
         var cumulative = 0.0
         for seg in segments {
             let top = cumulative + seg.duration / scale
@@ -298,7 +444,7 @@ struct DashboardView: View {
         return nil
     }
 
-    private func bucketLabel(_ bucket: Date) -> String {
+    private func bucketLabel(_ bucket: Date, _ kind: RangeKind) -> String {
         switch kind {
         case .day:
             let end = calendar.date(byAdding: .hour, value: 1, to: bucket) ?? bucket
@@ -380,6 +526,7 @@ struct DashboardView: View {
                             HStack {
                                 Text(app.app).lineLimit(1)
                                 Spacer()
+                                appChange(app, r)
                                 Text(formatDuration(app.duration))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
@@ -515,6 +662,7 @@ struct YearHeatmap: View {
     let interval: DateInterval
     let totals: [Date: TimeInterval]
     @Binding var hovered: Date?
+    let onSelect: (Date) -> Void
     @ViewState private var width: CGFloat = 800
 
     private let calendar = Calendar.current
@@ -534,6 +682,17 @@ struct YearHeatmap: View {
     }
 
     private func inRange(_ d: Date) -> Bool { d >= interval.start && d < interval.end }
+
+    private func day(at p: CGPoint, in weeks: [[Date]], cell: CGFloat) -> Date? {
+        guard p.x >= labelWidth, p.y >= headerHeight else { return nil }
+        let dx = p.x - labelWidth, dy = p.y - headerHeight
+        let pitch = cell + spacing
+        // Ignore the gaps between cells.
+        guard dx.truncatingRemainder(dividingBy: pitch) < cell, dy.truncatingRemainder(dividingBy: pitch) < cell else { return nil }
+        let col = Int(dx / pitch), row = Int(dy / pitch)
+        guard weeks.indices.contains(col), (0..<7).contains(row), inRange(weeks[col][row]) else { return nil }
+        return weeks[col][row]
+    }
 
     private func color(_ t: TimeInterval, max: TimeInterval) -> Color {
         t <= 0 ? Color.primary.opacity(0.07) : Color.accentColor.opacity(0.2 + 0.8 * min(1, t / max))
@@ -573,19 +732,12 @@ struct YearHeatmap: View {
             }
             .contentShape(Rectangle())
             .onContinuousHover { phase in
-                guard case .active(let p) = phase, p.x >= labelWidth, p.y >= headerHeight else { hovered = nil; return }
-                let dx = p.x - labelWidth, dy = p.y - headerHeight
-                let col = Int(dx / (cellW + spacing))
-                let row = Int(dy / (cellH + spacing))
-                // Ignore the gaps between cells.
-                let inCell = dx.truncatingRemainder(dividingBy: cellW + spacing) < cellW
-                    && dy.truncatingRemainder(dividingBy: cellH + spacing) < cellH
-                if inCell, weeks.indices.contains(col), (0..<7).contains(row), inRange(weeks[col][row]) {
-                    hovered = weeks[col][row]
-                } else {
-                    hovered = nil
-                }
+                if case .active(let p) = phase { hovered = day(at: p, in: weeks, cell: cellW) } else { hovered = nil }
             }
+            .onTapGesture(coordinateSpace: .local) { p in
+                if let day = day(at: p, in: weeks, cell: cellW) { onSelect(day) }
+            }
+            .pointerStyle(hovered.map { $0 <= Date() } == true ? .link : nil)
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
@@ -607,6 +759,8 @@ struct Card<Content: View>: View {
 struct StatCard: View {
     let title: String
     let value: String
+    var change: String?
+    var help = ""
 
     var body: some View {
         Card {
@@ -616,6 +770,9 @@ struct StatCard: View {
                 .monospacedDigit()
                 .lineLimit(1)
                 .minimumScaleFactor(0.6)
+            // Blank rather than absent, so all cards stay the same height.
+            Text(change ?? " ").font(.caption).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
         }
+        .help(help)
     }
 }

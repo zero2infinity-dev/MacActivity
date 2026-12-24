@@ -10,6 +10,8 @@ where your day went in a dashboard. Everything stays on your Mac in a single SQL
 - **Away detection**: no keyboard/mouse input for *N* minutes (default 3), screen locked, display asleep or Mac asleep → not counted. Idle time is trimmed back to your last input.
 - **Menu bar**: today's active time, current app, top apps, pause/resume.
 - **Dashboard** (day, week, month or year; the year view shows a daily heatmap): active time, active span / daily average, timeline (hover for details), activity by hour/day stacked by app, daily average and share per app (week/month/year), app list with share of time, window titles per app.
+- **Getting around**: click a heatmap day or a bar to open it, click the date to pick another, or step with ← and →.
+- **Comparison** with the previous day, week, month or year. While a period is in progress, it's compared with the same point in the previous one. Shown once the whole previous period has been tracked.
 - **CSV export** of the selected period.
 - **Settings**: window titles on/off, away threshold, menu bar time, launch at login, delete all data.
 

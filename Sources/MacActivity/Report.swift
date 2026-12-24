@@ -58,38 +58,47 @@ struct TimelineBlock: Identifiable {
     let group: String
 }
 
-/// Aggregated view of the events in a day or week.
+/// Aggregated view of the days in one period.
 struct Report {
     static let otherName = "Other"
     static let otherColor = Color.gray.opacity(0.55)
     static let palette: [Color] = [.blue, .orange, .green, .pink, .purple, .teal, .yellow, .red, .indigo, .mint, .brown]
+    private static let titleLimit = 40
 
     let interval: DateInterval
     let kind: RangeKind
-    let events: [ActivityEvent]
+    let loadedAt = Date()
     let total: TimeInterval
     let apps: [AppUsage]
     /// Chart series: the top apps plus "Other".
     let groups: [String]
     let groupColors: [Color]
     let buckets: [BucketUsage]
+    /// Timeline rows, one per day. Empty for a year, which shows a heatmap instead.
     let rows: [String]
     let blocks: [TimelineBlock]
     let activeDays: Int
     /// Active time per day, keyed by start of day.
     let dailyTotals: [Date: TimeInterval]
+    let firstActivity: Date?
+    let lastActivity: Date?
+    let previous: PreviousPeriod?
     private let topApps: Set<String>
+    private let topTitles: [TitleUsage]
+    private let topTitlesByApp: [String: [TitleUsage]]
 
-    init(events: [ActivityEvent], interval: DateInterval, kind: RangeKind, calendar: Calendar = .current) {
+    init(days: [DaySummary], interval: DateInterval, kind: RangeKind, previous: PreviousPeriod? = nil, calendar: Calendar = .current) {
         self.interval = interval
         self.kind = kind
-        self.events = events
-        total = events.reduce(0) { $0 + $1.duration }
+        self.previous = previous
+        total = days.reduce(0) { $0 + $1.total }
+        firstActivity = days.lazy.compactMap(\.first).first
+        lastActivity = days.compactMap(\.last).max()
 
         // Per-app totals.
         var byApp: [String: (bundleID: String, duration: TimeInterval)] = [:]
-        for e in events {
-            byApp[e.app, default: (e.bundleID, 0)].duration += e.duration
+        for d in days {
+            for (app, usage) in d.apps { byApp[app, default: (usage.bundleID, 0)].duration += usage.duration }
         }
         let allApps = byApp
             .map { AppUsage(app: $0.key, bundleID: $0.value.bundleID, duration: $0.value.duration) }
@@ -109,16 +118,16 @@ struct Report {
         let order = Dictionary(uniqueKeysWithValues: groups.enumerated().map { ($1, $0) })
         func group(_ app: String) -> String { topSet.contains(app) ? app : Self.otherName }
 
-        // Hourly (day view) or daily (week view) buckets, split at bucket boundaries.
-        let unit = kind.bucketUnit
+        // Hourly, daily or monthly buckets.
         var acc: [Date: [String: TimeInterval]] = [:]
-        for e in events {
-            var cursor = e.start
-            while cursor < e.end {
-                guard let b = calendar.dateInterval(of: unit, for: cursor) else { break }
-                let segEnd = min(e.end, b.end)
-                acc[b.start, default: [:]][group(e.app), default: 0] += segEnd.timeIntervalSince(cursor)
-                cursor = segEnd
+        for d in days {
+            if kind == .day {
+                for (hour, perApp) in d.hours {
+                    for (app, t) in perApp { acc[hour, default: [:]][group(app), default: 0] += t }
+                }
+            } else {
+                guard let bucket = calendar.dateInterval(of: kind.bucketUnit, for: d.day)?.start else { continue }
+                for (app, usage) in d.apps { acc[bucket, default: [:]][group(app), default: 0] += usage.duration }
             }
         }
         buckets = acc
@@ -127,56 +136,41 @@ struct Report {
 
         // Timeline: one row per day, x = hour of day.
         var rows: [String] = []
-        var dayStarts: [Date] = []
-        var dayIndex: [Date: Int] = [:]
-        let rowFormat: Date.FormatStyle = .dateTime.weekday(.abbreviated).day().month(.abbreviated)
-        var day = calendar.startOfDay(for: interval.start)
-        while day < interval.end {
-            dayIndex[day] = dayStarts.count
-            dayStarts.append(day)
-            rows.append(day.formatted(rowFormat))
-            day = calendar.date(byAdding: .day, value: 1, to: day)!
-        }
-        self.rows = rows
-
         var blocks: [TimelineBlock] = []
-        var daily: [Date: TimeInterval] = [:]
-        for e in events {
-            var cursor = e.start
-            while cursor < e.end {
-                let dayStart = calendar.startOfDay(for: cursor)
-                let dayEnd = calendar.date(byAdding: .day, value: 1, to: dayStart)!
-                let segEnd = min(e.end, dayEnd)
-                if let idx = dayIndex[dayStart] {
-                    daily[dayStart, default: 0] += segEnd.timeIntervalSince(cursor)
-                    let row = rows[idx]
-                    let endHour = segEnd.timeIntervalSince(dayStart) / 3600
-                    if let last = blocks.last, last.row == row, last.app == e.app, cursor.timeIntervalSince(last.end) < 60 {
-                        blocks[blocks.count - 1].end = segEnd
-                        blocks[blocks.count - 1].endHour = endHour
-                    } else {
-                        blocks.append(TimelineBlock(
-                            row: row,
-                            startHour: cursor.timeIntervalSince(dayStart) / 3600,
-                            endHour: endHour,
-                            start: cursor,
-                            end: segEnd,
-                            app: e.app,
-                            group: group(e.app)
-                        ))
-                    }
+        if kind != .year {
+            let rowFormat: Date.FormatStyle = .dateTime.weekday(.abbreviated).day().month(.abbreviated)
+            for d in days {
+                let row = d.day.formatted(rowFormat)
+                rows.append(row)
+                for b in d.blocks {
+                    blocks.append(TimelineBlock(
+                        row: row,
+                        startHour: b.start.timeIntervalSince(d.day) / 3600,
+                        endHour: b.end.timeIntervalSince(d.day) / 3600,
+                        start: b.start,
+                        end: b.end,
+                        app: b.app,
+                        group: group(b.app)
+                    ))
                 }
-                cursor = segEnd
             }
         }
+        self.rows = rows
         self.blocks = blocks
-        dailyTotals = daily
-        activeDays = daily.count
-    }
 
-    var firstActivity: Date? { events.first?.start }
-    var lastActivity: Date? { events.map(\.end).max() }
-    var switches: Int { max(0, blocks.count - 1) }
+        dailyTotals = Dictionary(uniqueKeysWithValues: days.filter { $0.total > 0 }.map { ($0.day, $0.total) })
+        activeDays = dailyTotals.count
+
+        // Window titles, ranked here so redrawing the dashboard doesn't have to.
+        var titles: [DaySummary.TitleKey: TimeInterval] = [:]
+        for d in days { titles.merge(d.titles, uniquingKeysWith: +) }
+        let ranked = titles
+            .filter { $0.value >= 1 }
+            .sorted { $0.value > $1.value }
+            .map { TitleUsage(id: $0.key.app + "\u{1F}" + $0.key.title, app: $0.key.app, title: $0.key.title, duration: $0.value) }
+        topTitles = Array(ranked.prefix(Self.titleLimit))
+        topTitlesByApp = Dictionary(grouping: ranked, by: \.app).mapValues { Array($0.prefix(Self.titleLimit)) }
+    }
 
     func color(for app: String) -> Color {
         let g = topApps.contains(app) ? app : Self.otherName
@@ -184,14 +178,10 @@ struct Report {
         return groupColors[i]
     }
 
-    func titles(for app: String?, limit: Int = 40) -> [TitleUsage] {
-        var acc: [String: TitleUsage] = [:]
-        for e in events where app == nil || e.app == app {
-            let key = e.app + "\u{1F}" + e.title
-            let prev = acc[key]?.duration ?? 0
-            acc[key] = TitleUsage(id: key, app: e.app, title: e.title, duration: prev + e.duration)
-        }
-        return Array(acc.values.filter { $0.duration >= 1 }.sorted { $0.duration > $1.duration }.prefix(limit))
+    /// The most used window titles, of one app or of all apps.
+    func titles(for app: String?) -> [TitleUsage] {
+        guard let app else { return topTitles }
+        return topTitlesByApp[app] ?? []
     }
 }
 
