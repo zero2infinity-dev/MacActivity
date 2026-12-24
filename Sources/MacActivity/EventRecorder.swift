@@ -1,0 +1,69 @@
+import Foundation
+
+/// Turns samples of the current app and window into events: consecutive identical samples
+/// extend one event. Time comes in as arguments, so this doesn't depend on the system clock.
+final class EventRecorder {
+    private struct Entry {
+        let id: Int64
+        let start: Date
+        var end: Date
+    }
+
+    private let db: Database
+    /// If two samples are further apart than this (e.g. the Mac slept), don't bridge them.
+    private let maxGap: TimeInterval
+    /// Events reaching past the last known input, oldest first. All of them have to be
+    /// trimmed if the user turns out to be away: a window title can change with nobody there.
+    private var recent: [Entry] = []
+    /// What the last entry in `recent` records, or nil if no event is open.
+    private var openKey: [String]?
+
+    init(db: Database, maxGap: TimeInterval) {
+        self.db = db
+        self.maxGap = maxGap
+    }
+
+    /// Records a sample. Returns true if it started a new event.
+    func record(app: String, bundleID: String, title: String, at now: Date, lastInput: Date) -> Bool {
+        let key = [bundleID, app, title]
+        if openKey != nil, let open = recent.last, now.timeIntervalSince(open.end) <= maxGap {
+            db.updateEnd(id: open.id, end: now)
+            recent[recent.count - 1].end = now
+            if key == openKey {
+                forgetEvents(before: lastInput)
+                return false
+            }
+        }
+        // Something changed (or there's no open event): start a new one.
+        openKey = nil
+        forgetEvents(before: lastInput)
+        if let id = db.insert(start: now, end: now, app: app, bundleID: bundleID, title: title) {
+            recent.append(Entry(id: id, start: now, end: now))
+            openKey = key
+        }
+        return true
+    }
+
+    /// Closes the open event and removes any time recorded after `date`.
+    func finish(at date: Date) {
+        if openKey != nil, let open = recent.last {
+            // Time since the last sample counts too, unless there was a gap.
+            recent[recent.count - 1].end = max(open.end, min(date, open.end.addingTimeInterval(maxGap)))
+        }
+        for e in recent {
+            if e.start >= date {
+                db.delete(id: e.id)
+            } else {
+                db.updateEnd(id: e.id, end: min(e.end, date))
+            }
+        }
+        recent.removeAll()
+        openKey = nil
+    }
+
+    /// Closed events that ended before the last input are settled. The open one is always kept.
+    private func forgetEvents(before lastInput: Date) {
+        let open = openKey == nil ? nil : recent.last
+        recent.removeAll { $0.end <= lastInput && $0.id != open?.id }
+    }
+}

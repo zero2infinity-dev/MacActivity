@@ -91,6 +91,13 @@ final class Database {
         sqlite3_step(s)
     }
 
+    func delete(id: Int64) {
+        guard let s = prepare("DELETE FROM events WHERE id = ?") else { return }
+        defer { sqlite3_finalize(s) }
+        sqlite3_bind_int64(s, 1, id)
+        sqlite3_step(s)
+    }
+
     /// Events overlapping `interval`, clipped to it, ordered by start.
     func events(in interval: DateInterval) -> [ActivityEvent] {
         let sql = "SELECT id, start, end, app, bundle_id, title FROM events WHERE start >= ? AND start < ? AND end > ? ORDER BY start"

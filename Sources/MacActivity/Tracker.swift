@@ -32,13 +32,7 @@ final class Tracker: ObservableObject {
     }
 
     let pollInterval: TimeInterval = 5
-    /// If two samples are further apart than this (e.g. the Mac slept), don't bridge them.
-    private let maxGap: TimeInterval = 20
-
-    private var eventID: Int64?
-    private var eventStart: Date?
-    private var lastBeat: Date?
-    private var eventKey: String?
+    private lazy var recorder = EventRecorder(db: db, maxGap: 20)
     private var timer: Timer?
     private var screenLocked = false
     private var screensAsleep = false
@@ -71,7 +65,7 @@ final class Tracker: ObservableObject {
 
         let ws = NSWorkspace.shared.notificationCenter
         observe(ws, NSWorkspace.didActivateApplicationNotification) { $0.poll() }
-        observe(ws, NSWorkspace.willSleepNotification) { $0.finishEvent(at: Date()) }
+        observe(ws, NSWorkspace.willSleepNotification) { $0.finishEvent(at: Self.lastInput()) }
         observe(ws, NSWorkspace.didWakeNotification) { $0.poll() }
         observe(ws, NSWorkspace.screensDidSleepNotification) { $0.screensAsleep = true; $0.poll() }
         observe(ws, NSWorkspace.screensDidWakeNotification) { $0.screensAsleep = false; $0.poll() }
@@ -109,16 +103,20 @@ final class Tracker: ObservableObject {
         }
 
         let now = Date()
-        if paused || screenLocked || screensAsleep {
-            finishEvent(at: now)
-            setAway(screenLocked || screensAsleep)
+        // Whenever the user is away, recorded time ends at their last keyboard/mouse input.
+        let lastInput = Self.lastInput(now: now)
+        if screenLocked || screensAsleep {
+            finishEvent(at: lastInput)
+            setAway(true)
             return
         }
-
-        let idle = Self.idleTime()
-        if idle >= afkThreshold {
-            // Trim the current event back to the last keyboard/mouse input.
-            finishEvent(at: now.addingTimeInterval(-idle))
+        if paused {
+            finishEvent(at: now)
+            setAway(false)
+            return
+        }
+        if now.timeIntervalSince(lastInput) >= afkThreshold {
+            finishEvent(at: lastInput)
             setAway(true)
             return
         }
@@ -130,41 +128,22 @@ final class Tracker: ObservableObject {
         }
         let bundleID = app.bundleIdentifier ?? ""
         if Self.ignoredBundles.contains(bundleID) {
-            finishEvent(at: now)
+            finishEvent(at: lastInput)
             setAway(true)
             return
         }
         let name = app.localizedName ?? (bundleID.isEmpty ? "Unknown" : bundleID)
         let title = (trackTitles && accessibilityGranted) ? Self.windowTitle(pid: app.processIdentifier) : ""
-        let key = [bundleID, name, title].joined(separator: "\u{1F}")
-
-        if let id = eventID, let last = lastBeat, now.timeIntervalSince(last) <= maxGap {
-            db.updateEnd(id: id, end: now)
-            if key == eventKey {
-                lastBeat = now
-                refreshToday()
-                return
-            }
+        if recorder.record(app: name, bundleID: bundleID, title: title, at: now, lastInput: lastInput) {
+            current = CurrentActivity(app: name, bundleID: bundleID, title: title, since: now)
         }
-
-        // Something changed (or there's no open event): start a new one.
-        eventID = db.insert(start: now, end: now, app: name, bundleID: bundleID, title: title)
-        eventStart = now
-        lastBeat = now
-        eventKey = key
-        current = CurrentActivity(app: name, bundleID: bundleID, title: title, since: now)
         refreshToday()
     }
 
-    /// Closes the open event, ending it no later than `date`.
+    /// Closes the open event and drops any time recorded after `date`.
     private func finishEvent(at date: Date) {
-        guard let id = eventID, let start = eventStart, let last = lastBeat else { return }
-        let end = max(start, min(date, last.addingTimeInterval(maxGap)))
-        db.updateEnd(id: id, end: end)
-        eventID = nil
-        eventStart = nil
-        lastBeat = nil
-        eventKey = nil
+        recorder.finish(at: date)
+        guard current != nil else { return }
         current = nil
         refreshToday()
     }
@@ -199,6 +178,10 @@ final class Tracker: ObservableObject {
     }
 
     // MARK: System queries
+
+    static func lastInput(now: Date = Date()) -> Date {
+        now.addingTimeInterval(-idleTime())
+    }
 
     /// Seconds since the last keyboard / mouse / trackpad input.
     static func idleTime() -> TimeInterval {
