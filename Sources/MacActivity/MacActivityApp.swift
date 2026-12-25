@@ -33,6 +33,15 @@ struct MacActivityApp: App {
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
+
+        Window("MacActivity Categories", id: "categories") {
+            CategoriesView()
+                .environmentObject(tracker)
+                .onAppear { WindowActivation.shown() }
+                .onDisappear { WindowActivation.hidden() }
+        }
+        .defaultSize(width: 560, height: 700)
+        .defaultLaunchBehavior(.suppressed)
     }
 }
 

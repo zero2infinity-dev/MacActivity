@@ -9,6 +9,9 @@ struct DashboardView: View {
     @ViewState private var anchor = Date()
     @ViewState private var report: Report?
     @ViewState private var selectedApp: String?
+    @ViewState private var selectedCategory: String?
+    @AppStorage("chartGrouping") private var grouping: Grouping = .category
+    @ObservedObject private var categories = CategoryStore.shared
     @ViewState private var hovered: TimelineBlock?
     @ViewState private var barHover: BarHover?
     @ViewState private var hoveredDay: Date?
@@ -40,6 +43,7 @@ struct DashboardView: View {
                         summary(report)
                         if report.kind == .year { heatmap(report) } else { timeline(report) }
                         distribution(report)
+                        categoriesCard(report)
                         if report.kind != .day { dailyAverages(report) }
                         HStack(alignment: .top, spacing: 18) {
                             appsList(report)
@@ -59,24 +63,28 @@ struct DashboardView: View {
         .onChange(of: kind) { reload() }
         .onChange(of: interval) { reload() }
         .onChange(of: tracker.dataGeneration) { reload() }
+        .onChange(of: categories.set) { reload() }
+        .onChange(of: grouping) { reload() }
         .onChange(of: tracker.revision) { refresh() }
     }
 
     /// Loads the selected period, replacing any load still running.
     private func reload() {
         loading?.cancel()
-        let kind = kind, interval = interval, generation = tracker.dataGeneration
+        let kind = kind, interval = interval, generation = tracker.dataGeneration, grouping = grouping, set = categories.set
         loading = Task {
-            let loaded = await Self.loader.load(kind: kind, interval: interval, generation: generation, compare: true)
+            let loaded = await Self.loader.load(kind: kind, interval: interval, generation: generation, grouping: grouping,
+                                                categories: set, compare: true)
             guard !Task.isCancelled else { return }
             loading = nil
             guard let r = loaded else { return }
-            if isStale {
+            if isStale || report?.grouping != r.grouping {
                 hovered = nil
                 barHover = nil
                 hoveredDay = nil
             }
-            if let selectedApp, !r.apps.contains(where: { $0.app == selectedApp }) { self.selectedApp = nil }
+            if let selectedCategory, !r.categories.contains(where: { $0.id == selectedCategory }) { self.selectedCategory = nil }
+            if let selectedApp, !r.apps(in: selectedCategory).contains(where: { $0.app == selectedApp }) { self.selectedApp = nil }
             report = r
         }
     }
@@ -141,6 +149,13 @@ struct DashboardView: View {
 
             Spacer()
 
+            Picker("Colour by", selection: $grouping) {
+                Text("By category").tag(Grouping.category)
+                Text("By app").tag(Grouping.app)
+            }
+            .labelsHidden()
+            .fixedSize()
+            .help("What the colours stand for")
             Button { exportCSV() } label: { Label("Export CSV", systemImage: "square.and.arrow.up") }
             Button { openWindow(id: "settings") } label: { Image(systemName: "gearshape") }
                 .help("Settings")
@@ -221,12 +236,12 @@ struct DashboardView: View {
 
     private func previousPeriodName(_ kind: RangeKind) -> String { "previous \(kind.rawValue.lowercased())" }
 
-    /// Arrow and difference in time for one app. Always takes up its column so rows stay aligned.
+    /// Arrow and difference in time for one app or category. Always takes up its column so rows stay aligned.
     @ViewBuilder
-    private func appChange(_ app: AppUsage, _ r: Report) -> some View {
+    private func change(_ now: TimeInterval, _ r: Report, before: (PreviousPeriod) -> TimeInterval?) -> some View {
         if let previous = r.previous, previous.total > 0 {
-            let before = previous.apps[app.app] ?? 0
-            let change = app.duration - before
+            let before = before(previous) ?? 0
+            let change = now - before
             Group {
                 if before < 1 {
                     Text("New")
@@ -260,7 +275,7 @@ struct DashboardView: View {
                 Text("Timeline").font(.headline)
                 Spacer()
                 if let b = hovered {
-                    Text("\(b.app)  ·  \(b.start.formatted(date: .omitted, time: .shortened)) – \(b.end.formatted(date: .omitted, time: .shortened))  ·  \(formatDuration(b.end.timeIntervalSince(b.start)))")
+                    Text("\(b.name)  ·  \(b.start.formatted(date: .omitted, time: .shortened)) – \(b.end.formatted(date: .omitted, time: .shortened))  ·  \(formatDuration(b.end.timeIntervalSince(b.start)))")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -272,7 +287,7 @@ struct DashboardView: View {
                     yStart: .value("Day", Double(b.row) + gap),
                     yEnd: .value("Day", Double(b.row + 1) - gap)
                 )
-                .foregroundStyle(by: .value("App", b.group))
+                .foregroundStyle(by: .value("Group", b.group))
                 .opacity(hovered == nil || hovered?.id == b.id ? 1 : 0.45)
             }
             .chartForegroundStyleScale(domain: r.groups, range: r.groupColors)
@@ -358,7 +373,7 @@ struct DashboardView: View {
                     x: .value("Time", b.bucket, unit: r.kind.bucketUnit),
                     y: .value(r.kind == .day ? "Minutes" : "Hours", r.kind == .day ? b.duration / 60 : b.duration / 3600)
                 )
-                .foregroundStyle(by: .value("App", b.group))
+                .foregroundStyle(by: .value("Group", b.group))
                 .opacity(barHover == nil || barHover?.segment.id == b.id ? 1 : 0.4)
             }
             .chartForegroundStyleScale(domain: r.groups, range: r.groupColors)
@@ -414,7 +429,7 @@ struct DashboardView: View {
                         }
                         .pointerStyle(r.kind != .day && barHover != nil ? .link : nil)
                     if let h = barHover {
-                        BarTooltip(hover: h, color: r.color(for: h.segment.group), label: bucketLabel(h.segment.bucket, r.kind))
+                        BarTooltip(hover: h, color: r.color(ofGroup: h.segment.group), label: bucketLabel(h.segment.bucket, r.kind))
                             .fixedSize()
                             .position(tooltipPosition(h.location, in: geo.size))
                             .allowsHitTesting(false)
@@ -474,6 +489,68 @@ struct DashboardView: View {
         let x = p.x + offset + 2 * halfWidth > size.width ? p.x - offset - halfWidth : p.x + offset + halfWidth
         let y = min(max(p.y - 30, 30), size.height - 30)
         return CGPoint(x: x, y: y)
+    }
+
+    // MARK: Categories
+
+    private func categoriesCard(_ r: Report) -> some View {
+        Card {
+            HStack {
+                Text("Categories").font(.headline)
+                Spacer()
+                Button("Edit…") { openWindow(id: "categories") }
+            }
+            if r.categories.isEmpty {
+                Text("No activity recorded.").foregroundStyle(.secondary)
+            }
+            let maxDuration = r.categories.first?.duration ?? 1
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible())], alignment: .leading, spacing: 4) {
+                ForEach(r.categories) { category in
+                    let selected = selectedCategory == category.id
+                    Button {
+                        selectedCategory = selected ? nil : category.id
+                        selectedApp = nil
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Circle().fill(category.color).frame(width: 8, height: 8)
+                                Text(category.name).lineLimit(1)
+                                Spacer()
+                                change(category.duration, r) { $0.categories[category.id]?.values.reduce(0, +) }
+                                Text(formatDuration(category.duration))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                Text(percent(category.duration, of: r.total))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 40, alignment: .trailing)
+                            }
+                            UsageBar(fraction: category.duration / maxDuration, color: category.color)
+                        }
+                        .padding(6)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.accentColor.opacity(0.15) : .clear))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(selected ? "Show all apps and titles" : "Show only the apps and titles in \(category.name)")
+                }
+            }
+        }
+    }
+
+    /// Picks an app's category without going through the Categories window.
+    @ViewBuilder
+    private func categoryMenu(_ app: AppUsage) -> some View {
+        let key = CategorySet.key(bundleID: app.bundleID, app: app.app)
+        let set = categories.set
+        Picker("Category", selection: Binding { set.apps[key] } set: { categories.set.apps[key] = $0 }) {
+            Text("Automatic (\(set.labels[set.automatic(for: key)] ?? ""))").tag(String?.none)
+            Divider()
+            ForEach(set.categories) { Text(set.labels[$0.id] ?? "").tag(Optional($0.id)) }
+            Divider()
+            Text(CategorySet.noneName).tag(Optional(CategorySet.none))
+        }
+        .pickerStyle(.menu)
     }
 
     // MARK: Daily average per app
@@ -541,13 +618,28 @@ struct DashboardView: View {
     }
 
     private func appsList(_ r: Report) -> some View {
-        Card {
-            Text("Applications").font(.headline)
-            if r.apps.isEmpty {
+        let apps = r.apps(in: selectedCategory)
+        let category = r.categories.first { $0.id == selectedCategory }
+        let total = category?.duration ?? r.total
+        return Card {
+            HStack {
+                Text("Applications").font(.headline)
+                Spacer()
+                if let category {
+                    Button {
+                        selectedCategory = nil
+                        selectedApp = nil
+                    } label: {
+                        Label(category.name, systemImage: "xmark.circle.fill")
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            if apps.isEmpty {
                 Text("No activity recorded.").foregroundStyle(.secondary)
             }
-            let maxDuration = r.apps.first?.duration ?? 1
-            let shown = r.apps.prefix(30)
+            let maxDuration = apps.first?.duration ?? 1
+            let shown = apps.prefix(30)
             ForEach(shown) { app in
                 let selected = selectedApp == app.app
                 Button {
@@ -559,16 +651,18 @@ struct DashboardView: View {
                             HStack {
                                 Text(app.app).lineLimit(1)
                                 Spacer()
-                                appChange(app, r)
+                                change(app.duration, r) { previous in
+                                    selectedCategory.map { previous.categories[$0]?[app.app] } ?? previous.apps[app.app]
+                                }
                                 Text(formatDuration(app.duration))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
-                                Text(percent(app.duration, of: r.total))
+                                Text(percent(app.duration, of: total))
                                     .monospacedDigit()
                                     .foregroundStyle(.tertiary)
                                     .frame(width: 40, alignment: .trailing)
                             }
-                            UsageBar(fraction: app.duration / maxDuration, color: r.color(for: app.app))
+                            UsageBar(fraction: app.duration / maxDuration, color: category?.color ?? r.color(for: app.app))
                         }
                     }
                     .padding(6)
@@ -576,9 +670,10 @@ struct DashboardView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .contextMenu { categoryMenu(app) }
             }
-            totalRow(r, hidden: r.apps.count - shown.count) {
-                Text(formatDuration(r.total))
+            totalRow(r, hidden: apps.count - shown.count) {
+                Text(formatDuration(total))
             }
             .padding(.horizontal, 6)
         }
@@ -597,10 +692,10 @@ struct DashboardView: View {
                     }
                     .buttonStyle(.borderless)
                 } else {
-                    Text("All apps").foregroundStyle(.secondary)
+                    Text(r.categories.first { $0.id == selectedCategory }?.name ?? "All apps").foregroundStyle(.secondary)
                 }
             }
-            let titles = r.titles(for: selectedApp)
+            let titles = r.titles(app: selectedApp, category: selectedCategory)
             if !tracker.accessibilityGranted {
                 Text("Window titles need Accessibility permission. Grant it in Settings.")
                     .font(.callout)
@@ -612,7 +707,7 @@ struct DashboardView: View {
             ForEach(titles) { t in
                 HStack(spacing: 8) {
                     if selectedApp == nil {
-                        Circle().fill(r.color(for: t.app)).frame(width: 8, height: 8)
+                        Circle().fill(r.color(for: t)).frame(width: 8, height: 8)
                     }
                     Text(t.title.isEmpty ? "\(t.app) (no title)" : t.title)
                         .lineLimit(1)
@@ -645,10 +740,12 @@ struct DashboardView: View {
 
         func quote(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
         let iso = ISO8601DateFormatter()
-        var csv = "start,end,duration_seconds,app,bundle_id,title\n"
+        var csv = "start,end,duration_seconds,app,bundle_id,title,category\n"
+        let set = categories.set, labels = set.labels
         for e in tracker.db.events(in: interval) {
+            let category = labels[set.category(app: e.app, bundleID: e.bundleID, title: e.title)] ?? ""
             csv += [iso.string(from: e.start), iso.string(from: e.end), String(Int(e.duration.rounded())),
-                    quote(e.app), quote(e.bundleID), quote(e.title)].joined(separator: ",") + "\n"
+                    quote(e.app), quote(e.bundleID), quote(e.title), quote(category)].joined(separator: ",") + "\n"
         }
         try? csv.write(to: url, atomically: true, encoding: .utf8)
     }

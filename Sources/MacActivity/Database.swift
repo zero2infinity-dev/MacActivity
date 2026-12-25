@@ -13,6 +13,14 @@ struct ActivityEvent: Identifiable, Hashable {
     let title: String
 
     var duration: TimeInterval { max(0, end.timeIntervalSince(start)) }
+
+    /// What was in front, regardless of when.
+    struct Window: Hashable {
+        let app: String
+        let bundleID: String
+        let title: String
+    }
+    var window: Window { Window(app: app, bundleID: bundleID, title: title) }
 }
 
 /// Minimal SQLite store: a single `events` table.
@@ -144,6 +152,23 @@ final class Database {
         defer { sqlite3_finalize(s) }
         guard sqlite3_step(s) == SQLITE_ROW, sqlite3_column_type(s, 0) != SQLITE_NULL else { return nil }
         return Date(timeIntervalSince1970: sqlite3_column_double(s, 0))
+    }
+
+    /// Every app ever recorded, most used first.
+    func allApps() -> [AppUsage] {
+        // With MAX, SQLite takes the bare `app` column from the row holding the maximum.
+        let sql = """
+            SELECT app, bundle_id, SUM(total), MAX(total) FROM
+                (SELECT app, bundle_id, SUM(end - start) AS total FROM events GROUP BY bundle_id, app)
+            GROUP BY CASE bundle_id WHEN '' THEN app ELSE bundle_id END ORDER BY 3 DESC
+            """
+        guard let s = prepare(sql) else { return [] }
+        defer { sqlite3_finalize(s) }
+        var result: [AppUsage] = []
+        while sqlite3_step(s) == SQLITE_ROW {
+            result.append(AppUsage(app: Self.text(s, 0), bundleID: Self.text(s, 1), duration: sqlite3_column_double(s, 2)))
+        }
+        return result
     }
 
     func deleteAll() {

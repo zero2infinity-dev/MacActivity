@@ -82,7 +82,7 @@ struct MenuView: View {
         guard let today = Calendar.current.dateInterval(of: .day, for: Date()) else { return }
         let generation = tracker.dataGeneration
         Task {
-            if let r = await Self.loader.load(kind: .day, interval: today, generation: generation, compare: false) { report = r }
+            if let r = await Self.loader.load(kind: .day, interval: today, generation: generation, grouping: .app, categories: .standard, compare: false) { report = r }
         }
     }
 

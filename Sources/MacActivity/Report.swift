@@ -25,6 +25,20 @@ enum RangeKind: String, CaseIterable, Identifiable {
     }
 }
 
+/// What the charts' colours stand for.
+enum Grouping: String, CaseIterable, Identifiable {
+    case category
+    case app
+    var id: Self { self }
+}
+
+struct CategoryUsage: Identifiable {
+    let id: String
+    let name: String
+    let color: Color
+    let duration: TimeInterval
+}
+
 struct AppUsage: Identifiable {
     var id: String { app }
     let app: String
@@ -36,6 +50,7 @@ struct TitleUsage: Identifiable {
     let id: String
     let app: String
     let title: String
+    let category: String
     let duration: TimeInterval
 }
 
@@ -55,7 +70,9 @@ struct TimelineBlock: Identifiable {
     var endHour: Double
     let start: Date
     var end: Date
-    let app: String
+    /// App or category name.
+    let name: String
+    /// Chart series.
     let group: String
 }
 
@@ -71,7 +88,9 @@ struct Report {
     let loadedAt = Date()
     let total: TimeInterval
     let apps: [AppUsage]
-    /// Chart series: the top apps plus "Other".
+    let categories: [CategoryUsage]
+    let grouping: Grouping
+    /// Chart series: the categories, or the top apps plus "Other".
     let groups: [String]
     let groupColors: [Color]
     let buckets: [BucketUsage]
@@ -84,13 +103,19 @@ struct Report {
     let firstActivity: Date?
     let lastActivity: Date?
     let previous: PreviousPeriod?
-    private let topApps: Set<String>
-    private let topTitles: [TitleUsage]
-    private let topTitlesByApp: [String: [TitleUsage]]
+    private let appsByCategory: [String: [AppUsage]]
+    private let appColors: [String: Color]
+    private let topTitles: [TitleFilter: [TitleUsage]]
 
-    init(days: [DaySummary], interval: DateInterval, kind: RangeKind, previous: PreviousPeriod? = nil, calendar: Calendar = .current) {
+    private struct TitleFilter: Hashable {
+        let app: String?
+        let category: String?
+    }
+
+    init(days: [DaySummary], interval: DateInterval, kind: RangeKind, grouping: Grouping, categories set: CategorySet, previous: PreviousPeriod? = nil, calendar: Calendar = .current) {
         self.interval = interval
         self.kind = kind
+        self.grouping = grouping
         self.previous = previous
         total = days.reduce(0) { $0 + $1.total }
         firstActivity = days.lazy.compactMap(\.first).first
@@ -107,28 +132,62 @@ struct Report {
         // Hide sub-second blips (e.g. system prompts) from the lists…
         apps = allApps.filter { $0.duration >= 1 }
 
+        // Per-category totals.
+        var byCategory: [String: [String: TimeInterval]] = [:]
+        for d in days {
+            for (id, usage) in d.categories { byCategory[id, default: [:]].merge(usage, uniquingKeysWith: +) }
+        }
+        let labels = set.labels
+        let allCategories = byCategory
+            .map { id, usage in
+                CategoryUsage(id: id, name: labels[id] ?? CategorySet.noneName, color: set.color(of: id),
+                              duration: usage.values.reduce(0, +))
+            }
+            .sorted { $0.duration > $1.duration }
+        categories = allCategories.filter { $0.duration >= 1 }
+        appsByCategory = byCategory.mapValues { usage in
+            usage.filter { $0.value >= 1 }
+                .map { AppUsage(app: $0.key, bundleID: byApp[$0.key]?.bundleID ?? "", duration: $0.value) }
+                .sorted { $0.duration > $1.duration }
+        }
+
         // …but chart groups must cover every app, or Charts traps on a series
         // value that isn't in the color scale's domain.
-        let top = allApps.prefix(Self.palette.count).map(\.app)
-        let topSet = Set(top)
-        topApps = topSet
-        var groups = top
-        if allApps.count > top.count { groups.append(Self.otherName) }
+        let groups: [String]
+        let seriesOf: [String: String]
+        switch grouping {
+        case .app:
+            let top = allApps.prefix(Self.palette.count).map(\.app)
+            groups = allApps.count > top.count ? top + [Self.otherName] : top
+            groupColors = Array(Self.palette.prefix(top.count)) + (allApps.count > top.count ? [Self.otherColor] : [])
+            seriesOf = Dictionary(uniqueKeysWithValues: top.map { ($0, $0) })
+            appColors = Dictionary(uniqueKeysWithValues: zip(top, Self.palette))
+        case .category:
+            groups = allCategories.map(\.name)
+            groupColors = allCategories.map(\.color)
+            seriesOf = labels
+            // An app spread over several categories takes the colour of its largest.
+            var largest: [String: (category: String, duration: TimeInterval)] = [:]
+            for c in allCategories {
+                for (app, t) in byCategory[c.id] ?? [:] where t > largest[app]?.duration ?? -1 { largest[app] = (c.id, t) }
+            }
+            appColors = largest.mapValues { set.color(of: $0.category) }
+        }
         self.groups = groups
-        groupColors = groups.enumerated().map { i, g in g == Self.otherName ? Self.otherColor : Self.palette[i] }
         let order = Dictionary(uniqueKeysWithValues: groups.enumerated().map { ($1, $0) })
-        func group(_ app: String) -> String { topSet.contains(app) ? app : Self.otherName }
+        func group(_ key: String) -> String { seriesOf[key] ?? (grouping == .app ? Self.otherName : CategorySet.noneName) }
 
         // Hourly, daily or monthly buckets.
         var acc: [Date: [String: TimeInterval]] = [:]
         for d in days {
             if kind == .day {
-                for (hour, perApp) in d.hours {
-                    for (app, t) in perApp { acc[hour, default: [:]][group(app), default: 0] += t }
+                for (hour, usage) in grouping == .app ? d.hours : d.categoryHours {
+                    for (key, t) in usage { acc[hour, default: [:]][group(key), default: 0] += t }
                 }
             } else {
                 guard let bucket = calendar.dateInterval(of: kind.bucketUnit, for: d.day)?.start else { continue }
-                for (app, usage) in d.apps { acc[bucket, default: [:]][group(app), default: 0] += usage.duration }
+                let usage = grouping == .app ? d.apps.mapValues(\.duration) : d.categories.mapValues { $0.values.reduce(0, +) }
+                for (key, t) in usage { acc[bucket, default: [:]][group(key), default: 0] += t }
             }
         }
         buckets = acc
@@ -142,15 +201,15 @@ struct Report {
             let rowFormat: Date.FormatStyle = .dateTime.weekday(.abbreviated).day().month(.abbreviated)
             for (row, d) in days.enumerated() {
                 rows.append(d.day.formatted(rowFormat))
-                for b in d.blocks {
+                for b in grouping == .app ? d.blocks : d.categoryBlocks {
                     blocks.append(TimelineBlock(
                         row: row,
                         startHour: b.start.timeIntervalSince(d.day) / 3600,
                         endHour: b.end.timeIntervalSince(d.day) / 3600,
                         start: b.start,
                         end: b.end,
-                        app: b.app,
-                        group: group(b.app)
+                        name: grouping == .app ? b.group : group(b.group),
+                        group: group(b.group)
                     ))
                 }
             }
@@ -167,21 +226,41 @@ struct Report {
         let ranked = titles
             .filter { $0.value >= 1 }
             .sorted { $0.value > $1.value }
-            .map { TitleUsage(id: $0.key.app + "\u{1F}" + $0.key.title, app: $0.key.app, title: $0.key.title, duration: $0.value) }
-        topTitles = Array(ranked.prefix(Self.titleLimit))
-        topTitlesByApp = Dictionary(grouping: ranked, by: \.app).mapValues { Array($0.prefix(Self.titleLimit)) }
+            .map { TitleUsage(id: [$0.key.app, $0.key.title, $0.key.category].joined(separator: "\u{1F}"), app: $0.key.app,
+                              title: $0.key.title, category: $0.key.category, duration: $0.value) }
+        var topTitles: [TitleFilter: [TitleUsage]] = [:]
+        for t in ranked {
+            for app in [nil, t.app] {
+                for category in [nil, t.category] {
+                    let filter = TitleFilter(app: app, category: category)
+                    if topTitles[filter]?.count ?? 0 < Self.titleLimit { topTitles[filter, default: []].append(t) }
+                }
+            }
+        }
+        self.topTitles = topTitles
     }
 
-    func color(for app: String) -> Color {
-        let g = topApps.contains(app) ? app : Self.otherName
-        guard let i = groups.firstIndex(of: g) else { return Self.otherColor }
-        return groupColors[i]
+    /// Colour of an app in the lists, matching the charts.
+    func color(for app: String) -> Color { appColors[app] ?? Self.otherColor }
+
+    func color(for title: TitleUsage) -> Color {
+        guard grouping == .category else { return color(for: title.app) }
+        return categories.first { $0.id == title.category }?.color ?? Self.otherColor
     }
 
-    /// The most used window titles, of one app or of all apps.
-    func titles(for app: String?) -> [TitleUsage] {
-        guard let app else { return topTitles }
-        return topTitlesByApp[app] ?? []
+    func color(ofGroup group: String) -> Color {
+        groups.firstIndex(of: group).map { groupColors[$0] } ?? Self.otherColor
+    }
+
+    /// The apps used, or just the time spent in one category.
+    func apps(in category: String?) -> [AppUsage] {
+        guard let category else { return apps }
+        return appsByCategory[category] ?? []
+    }
+
+    /// The most used window titles, of one app or category or of all.
+    func titles(app: String?, category: String?) -> [TitleUsage] {
+        topTitles[TitleFilter(app: app, category: category)] ?? []
     }
 }
 

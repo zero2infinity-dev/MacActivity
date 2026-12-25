@@ -5,10 +5,12 @@ struct DaySummary {
     struct TitleKey: Hashable {
         let app: String
         let title: String
+        let category: String
     }
 
     struct Block {
-        let app: String
+        /// App name or category.
+        let group: String
         let start: Date
         var end: Date
     }
@@ -21,17 +23,23 @@ struct DaySummary {
     private(set) var hours: [Date: [String: TimeInterval]] = [:]
     /// Stretches in one app, bridging gaps under a minute.
     private(set) var blocks: [Block] = []
+    /// Time per app within each category. Title rules can spread an app over several.
+    private(set) var categories: [String: [String: TimeInterval]] = [:]
+    private(set) var categoryHours: [Date: [String: TimeInterval]] = [:]
+    private(set) var categoryBlocks: [Block] = []
     private(set) var first: Date?
     private(set) var last: Date?
 
     /// `events` must be clipped to the day and ordered by start.
-    init(day: Date, events: [ActivityEvent], calendar: Calendar) {
+    init(day: Date, events: [ActivityEvent], calendar: Calendar, categorize: (ActivityEvent) -> String) {
         self.day = day
         var hour = DateInterval(start: day, duration: 0)
         for e in events {
+            let category = categorize(e)
             total += e.duration
+            categories[category, default: [:]][e.app, default: 0] += e.duration
             apps[e.app, default: (e.bundleID, 0)].duration += e.duration
-            titles[TitleKey(app: e.app, title: e.title), default: 0] += e.duration
+            titles[TitleKey(app: e.app, title: e.title, category: category), default: 0] += e.duration
 
             var cursor = e.start
             while cursor < e.end {
@@ -41,16 +49,22 @@ struct DaySummary {
                 }
                 let segEnd = min(e.end, hour.end)
                 hours[hour.start, default: [:]][e.app, default: 0] += segEnd.timeIntervalSince(cursor)
+                categoryHours[hour.start, default: [:]][category, default: 0] += segEnd.timeIntervalSince(cursor)
                 cursor = segEnd
             }
 
-            if let b = blocks.last, b.app == e.app, e.start.timeIntervalSince(b.end) < 60 {
-                blocks[blocks.count - 1].end = e.end
-            } else {
-                blocks.append(Block(app: e.app, start: e.start, end: e.end))
-            }
+            Self.extend(&blocks, with: e, group: e.app)
+            Self.extend(&categoryBlocks, with: e, group: category)
             first = first ?? e.start
             last = max(last ?? e.end, e.end)
+        }
+    }
+
+    private static func extend(_ blocks: inout [Block], with e: ActivityEvent, group: String) {
+        if let b = blocks.last, b.group == group, e.start.timeIntervalSince(b.end) < 60 {
+            blocks[blocks.count - 1].end = e.end
+        } else {
+            blocks.append(Block(group: group, start: e.start, end: e.end))
         }
     }
 }
@@ -62,6 +76,8 @@ struct PreviousPeriod {
     let total: TimeInterval
     let activeDays: Int
     let apps: [String: TimeInterval]
+    /// Time per app within each category.
+    let categories: [String: [String: TimeInterval]]
 
     var dailyAverage: TimeInterval { activeDays > 0 ? total / Double(activeDays) : 0 }
 }
@@ -73,6 +89,9 @@ actor ReportLoader {
     private lazy var db = Database(fileURL: fileURL, readOnly: true)
     private var cache: [DateInterval: DaySummary] = [:]
     private var generation = 0
+    private var categories = CategorySet.standard
+    /// Matching title rules is slow next to a lookup, and titles repeat a lot.
+    private var categoryCache: [ActivityEvent.Window: String] = [:]
 
     /// The tracker can still move the end of a recent event (e.g. trimming idle time), so a
     /// day only counts as finished some time after midnight. Longer than the maximum away threshold.
@@ -82,25 +101,32 @@ actor ReportLoader {
         self.fileURL = fileURL
     }
 
-    /// Returns nil if the calling task was cancelled. A new `generation` drops the cached days.
-    func load(kind: RangeKind, interval: DateInterval, generation: Int, compare: Bool, now: Date = Date()) -> Report? {
-        if generation != self.generation {
+    /// Returns nil if the calling task was cancelled. A new `generation` drops the cached days,
+    /// as does sorting activity into categories differently.
+    func load(kind: RangeKind, interval: DateInterval, generation: Int, grouping: Grouping, categories: CategorySet,
+              compare: Bool, now: Date = Date()) -> Report? {
+        if generation != self.generation || !categories.classifiesLike(self.categories) {
             cache.removeAll()
+            categoryCache.removeAll()
             self.generation = generation
         }
+        self.categories = categories
         let calendar = Calendar.current
         guard let days = summaries(in: interval, now: now, calendar: calendar) else { return nil }
         var previous: PreviousPeriod?
         if compare, let p = Self.previousInterval(of: interval, kind: kind, now: now, calendar: calendar), isRecorded(p, calendar) {
             guard let days = summaries(in: p, now: now, calendar: calendar) else { return nil }
             var apps: [String: TimeInterval] = [:]
+            var perCategory: [String: [String: TimeInterval]] = [:]
             for d in days {
                 for (app, usage) in d.apps { apps[app, default: 0] += usage.duration }
+                for (id, usage) in d.categories { perCategory[id, default: [:]].merge(usage, uniquingKeysWith: +) }
             }
             previous = PreviousPeriod(interval: p, total: days.reduce(0) { $0 + $1.total },
-                                      activeDays: days.filter { $0.total > 0 }.count, apps: apps)
+                                      activeDays: days.filter { $0.total > 0 }.count, apps: apps, categories: perCategory)
         }
-        return Report(days: days, interval: interval, kind: kind, previous: previous, calendar: calendar)
+        return Report(days: days, interval: interval, kind: kind, grouping: grouping, categories: categories,
+                      previous: previous, calendar: calendar)
     }
 
     private func summaries(in interval: DateInterval, now: Date, calendar: Calendar) -> [DaySummary]? {
@@ -113,13 +139,20 @@ actor ReportLoader {
             if let cached = cache[span] {
                 result.append(cached)
             } else {
-                let summary = DaySummary(day: day, events: db.events(in: span), calendar: calendar)
+                let summary = DaySummary(day: day, events: db.events(in: span), calendar: calendar, categorize: category)
                 if span.end == next, next < now.addingTimeInterval(-settleTime) { cache[span] = summary }
                 result.append(summary)
             }
             day = next
         }
         return result
+    }
+
+    private func category(of e: ActivityEvent) -> String {
+        if let cached = categoryCache[e.window] { return cached }
+        let id = categories.category(app: e.app, bundleID: e.bundleID, title: e.title)
+        categoryCache[e.window] = id
+        return id
     }
 
     /// Comparing against a period that tracking only partly covered would be misleading.

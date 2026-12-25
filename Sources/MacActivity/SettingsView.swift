@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @EnvironmentObject private var tracker: Tracker
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject private var exclusions = Exclusions.shared
     @AppStorage("trackTitles") private var trackTitles = true
     @AppStorage("afkMinutes") private var afkMinutes = 3.0
@@ -79,6 +80,9 @@ struct SettingsView: View {
             }
 
             Section("General") {
+                LabeledContent("Categories") {
+                    Button("Edit…") { openWindow(id: "categories") }
+                }
                 Toggle("Show today's time in the menu bar", isOn: $showMenuBarTime)
                 Toggle("Launch at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in

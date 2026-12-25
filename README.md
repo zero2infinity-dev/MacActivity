@@ -10,10 +10,11 @@ where your day went in a dashboard. Everything stays on your Mac in a single SQL
 - **Away detection**: no keyboard/mouse input for *N* minutes (default 3), screen locked, display asleep or Mac asleep → not counted. Idle time is trimmed back to your last input. A video playing in the app in front, or a call, counts as active (can be turned off).
 - **Menu bar**: today's active time, current app, top apps, pause/resume.
 - **Dashboard** (day, week, month or year; the year view shows a daily heatmap): active time, active span / daily average, timeline (hover for details), activity by hour/day stacked by app, daily average and share per app (week/month/year), app list with share of time, window titles per app.
+- **Categories**: apps are sorted into Development, Browsing, Productivity and so on, and the charts can be coloured by category or by app. Click a category to see just its apps and titles. Right-click an app to change its category. Rename, recolour, add or delete categories in Settings → Categories, where title rules can also split up an app (e.g. browser windows titled "YouTube" count as Entertainment).
 - **Getting around**: click a heatmap day or a bar to open it, click the date to pick another, or step with ← and →.
 - **Comparison** with the previous day, week, month or year. While a period is in progress, it's compared with the same point in the previous one. Shown once the whole previous period has been tracked.
 - **Exclusions**: leave apps out entirely or just their window titles. Private browser windows are recorded normally unless you choose otherwise in Settings (recognised in Safari, Chrome, Edge, Brave and Firefox, in English, with Accessibility access).
-- **CSV export** of the selected period.
+- **CSV export** of the selected period, including categories.
 - **Settings**: window titles on/off, away threshold, menu bar time, launch at login, delete all data.
 
 ## Build & install
