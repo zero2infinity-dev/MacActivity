@@ -6,6 +6,7 @@ struct CurrentActivity: Equatable {
     let app: String
     let bundleID: String
     let title: String
+    let site: String
     let since: Date
 }
 
@@ -56,6 +57,10 @@ final class Tracker: ObservableObject {
         UserDefaults.standard.object(forKey: "trackTitles") as? Bool ?? true
     }
 
+    private var trackSites: Bool {
+        UserDefaults.standard.object(forKey: "trackSites") as? Bool ?? true
+    }
+
     private var countMedia: Bool {
         UserDefaults.standard.object(forKey: "countMedia") as? Bool ?? true
     }
@@ -64,6 +69,8 @@ final class Tracker: ObservableObject {
 
     func start() {
         guard timer == nil else { return }
+        // Browsers and other apps are asked about their windows on the main thread, so don't wait for one that hangs.
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25)
         let t = Timer(timeInterval: pollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
@@ -150,13 +157,18 @@ final class Tracker: ObservableObject {
 
         let exclusions = Exclusions.shared
         var rule = exclusions.rule(for: bundleID)
-        var title = ""
-        if rule != .ignore, accessibilityGranted {
-            let windowTitle = Self.windowTitle(pid: app.processIdentifier)
+        var title = "", site = ""
+        if rule != .ignore, accessibilityGranted, let window = Self.focusedWindow(pid: app.processIdentifier) {
+            let windowTitle = Self.title(of: window)
             if exclusions.privateWindows != .full, PrivateWindows.isPrivate(title: windowTitle, bundleID: bundleID, pid: app.processIdentifier) {
                 rule = exclusions.privateWindows
             }
             if trackTitles, rule == .full { title = windowTitle }
+            if trackSites, rule == .full, AutomaticCategory.browsers.contains(bundleID) {
+                // If a busy browser doesn't answer, assume the same window still shows the same site.
+                let last = current.flatMap { $0.bundleID == bundleID && $0.title == title && !title.isEmpty ? $0.site : nil }
+                site = WebSite.current(in: window, bundleID: bundleID) ?? last ?? ""
+            }
         }
         setExcluded(rule == .ignore)
         if rule == .ignore {
@@ -166,8 +178,8 @@ final class Tracker: ObservableObject {
             return
         }
 
-        if recorder.record(app: name, bundleID: bundleID, title: title, at: now, lastPresence: lastPresence) {
-            current = CurrentActivity(app: name, bundleID: bundleID, title: title, since: now)
+        if recorder.record(app: name, bundleID: bundleID, title: title, site: site, at: now, lastPresence: lastPresence) {
+            current = CurrentActivity(app: name, bundleID: bundleID, title: title, site: site, since: now)
         }
         refreshToday()
     }
@@ -248,6 +260,11 @@ final class Tracker: ObservableObject {
                 var title: CFTypeRef?
                 let tErr = AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title)
                 titleDesc = "titleErr=\(tErr.rawValue) title=\((title as? String) ?? "nil")"
+                if let id = app.bundleIdentifier, AutomaticCategory.browsers.contains(id) {
+                    let start = Date()
+                    let site = WebSite.current(in: window as! AXUIElement, bundleID: id)
+                    lines.append("site of \(id): \(site ?? "nil"), \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+                }
             }
             lines.append("\(app.localizedName ?? "?") front=\(app.isActive) winErr=\(winErr.rawValue) \(titleDesc)")
         }
@@ -255,17 +272,19 @@ final class Tracker: ObservableObject {
         try? lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
     }
 
-    /// Title of the focused window of `pid` (requires Accessibility permission).
-    static func windowTitle(pid: pid_t) -> String {
+    /// The focused window of `pid` (requires Accessibility permission).
+    private static func focusedWindow(pid: pid_t) -> AXUIElement? {
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 0.25)
         var window: CFTypeRef?
         guard AXUIElementCopyAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, &window) == .success,
-              let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return "" }
+              let window, CFGetTypeID(window) == AXUIElementGetTypeID() else { return nil }
+        return (window as! AXUIElement)
+    }
+
+    private static func title(of window: AXUIElement) -> String {
         var title: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &title) == .success else {
-            return ""
-        }
+        guard AXUIElementCopyAttributeValue(window, kAXTitleAttribute as CFString, &title) == .success else { return "" }
         return (title as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 }

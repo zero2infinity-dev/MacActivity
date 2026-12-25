@@ -9,16 +9,57 @@ struct ActivityCategory: Codable, Identifiable, Equatable {
     var color: Int
 }
 
-/// Puts windows whose title contains `text` into a category, whatever the app's own category is.
-struct TitleRule: Codable, Identifiable, Equatable {
+/// Puts a website, or windows whose title contains some text, into a category, whatever the
+/// app's own category is.
+struct CategoryRule: Codable, Identifiable, Equatable {
+    enum Match: String, Codable {
+        case title
+        case site
+    }
+
     static let anyApp = "*"
     static let browsers = "browsers"
 
     var id = UUID()
+    var match = Match.title
+    /// Part of a title, or a website, which includes its subdomains.
     var text: String
-    /// `anyApp`, `browsers` or an app key.
-    var scope: String
+    /// `anyApp`, `browsers` or an app key. Only for titles.
+    var scope = anyApp
     var category: String
+
+    static func site(_ site: String, category: String) -> CategoryRule {
+        CategoryRule(match: .site, text: site, category: category)
+    }
+
+    func matches(key: String, title: String, site: String) -> Bool {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return false }
+        switch match {
+        case .site:
+            guard !site.isEmpty else { return false }
+            // People may well paste a whole address.
+            let wanted = WebSite.site(of: text.contains("://") ? text : "https://" + text)
+            // Without a port, the rule covers all of them.
+            let shown = wanted.contains(":") ? site : String(site.prefix { $0 != ":" })
+            return !wanted.isEmpty && (shown == wanted || shown.hasSuffix("." + wanted))
+        case .title:
+            guard scope == Self.anyApp || scope == key || scope == Self.browsers && AutomaticCategory.browsers.contains(key) else { return false }
+            return title.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+}
+
+extension CategoryRule {
+    /// Rules saved before websites were tracked have no `match`.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        match = try c.decodeIfPresent(Match.self, forKey: .match) ?? .title
+        text = try c.decode(String.self, forKey: .text)
+        scope = try c.decode(String.self, forKey: .scope)
+        category = try c.decode(String.self, forKey: .category)
+    }
 }
 
 /// The user's categories, and what belongs in them.
@@ -31,7 +72,7 @@ struct CategorySet: Codable, Equatable {
     /// App key → category. Apps not listed here get their automatic category.
     var apps: [String: String] = [:]
     /// The first match wins.
-    var rules: [TitleRule]
+    var rules: [CategoryRule]
 
     static let standard = CategorySet(
         categories: [
@@ -44,27 +85,23 @@ struct CategorySet: Codable, Equatable {
             ActivityCategory(id: "utilities", name: "Utilities", color: 5),
         ],
         rules: [
-            TitleRule(text: "GitHub", scope: TitleRule.browsers, category: "development"),
-            TitleRule(text: "Gmail", scope: TitleRule.browsers, category: "communication"),
-            TitleRule(text: "WhatsApp", scope: TitleRule.browsers, category: "communication"),
-            TitleRule(text: "YouTube", scope: TitleRule.browsers, category: "entertainment"),
-            TitleRule(text: "Netflix", scope: TitleRule.browsers, category: "entertainment"),
+            .site("github.com", category: "development"),
+            .site("localhost", category: "development"),
+            CategoryRule(text: "GitHub", scope: CategoryRule.browsers, category: "development"),
+            CategoryRule(text: "Gmail", scope: CategoryRule.browsers, category: "communication"),
+            CategoryRule(text: "WhatsApp", scope: CategoryRule.browsers, category: "communication"),
+            CategoryRule(text: "YouTube", scope: CategoryRule.browsers, category: "entertainment"),
+            CategoryRule(text: "Netflix", scope: CategoryRule.browsers, category: "entertainment"),
         ]
     )
 
     /// Apps are told apart by bundle identifier; the few without one, by name.
     static func key(bundleID: String, app: String) -> String { bundleID.isEmpty ? app : bundleID }
 
-    func category(app: String, bundleID: String, title: String) -> String {
+    func category(app: String, bundleID: String, title: String, site: String) -> String {
         let key = Self.key(bundleID: bundleID, app: app)
-        if !title.isEmpty {
-            for rule in rules where !rule.text.isEmpty && exists(rule.category) {
-                let applies = rule.scope == TitleRule.anyApp || rule.scope == key
-                    || rule.scope == TitleRule.browsers && AutomaticCategory.browsers.contains(key)
-                if applies, title.range(of: rule.text, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
-                    return rule.category
-                }
-            }
+        if let rule = rules.first(where: { exists($0.category) && $0.matches(key: key, title: title, site: site) }) {
+            return rule.category
         }
         if let chosen = apps[key] { return exists(chosen) ? chosen : Self.none }
         return automatic(for: key)
@@ -108,6 +145,17 @@ struct CategorySet: Codable, Equatable {
         apps = apps.filter { $0.value != id }
     }
 
+    /// The category of the rule for exactly this website, if there is one.
+    func assignment(ofSite site: String) -> String? {
+        rules.first { $0.match == .site && $0.text == site }?.category
+    }
+
+    /// Goes before all other rules, so that it takes effect.
+    mutating func assign(site: String, to category: String?) {
+        rules.removeAll { $0.match == .site && $0.text == site }
+        if let category { rules.insert(.site(site, category: category), at: 0) }
+    }
+
     mutating func addCategory() {
         let used = Set(categories.map(\.color))
         let color = Report.palette.indices.first { !used.contains($0) } ?? categories.count % Report.palette.count
@@ -138,8 +186,9 @@ final class CategoryStore: ObservableObject {
 enum AutomaticCategory {
     static let browsers: Set<String> = [
         "com.apple.Safari", "com.apple.SafariTechnologyPreview", "com.google.Chrome", "com.google.Chrome.beta",
-        "com.google.Chrome.canary", "org.chromium.Chromium", "com.microsoft.edgemac", "com.brave.Browser",
-        "org.mozilla.firefox", "company.thebrowser.Browser", "company.thebrowser.dia", "com.operasoftware.Opera",
+        "com.google.Chrome.dev", "com.google.Chrome.canary", "org.chromium.Chromium", "com.microsoft.edgemac", "com.brave.Browser",
+        "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition", "org.mozilla.nightly",
+        "company.thebrowser.Browser", "company.thebrowser.dia", "com.operasoftware.Opera",
         "com.vivaldi.Vivaldi", "com.duckduckgo.macos.browser", "com.kagi.kagimacOS",
     ]
 

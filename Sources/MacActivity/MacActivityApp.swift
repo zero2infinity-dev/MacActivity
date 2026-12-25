@@ -40,7 +40,7 @@ struct MacActivityApp: App {
                 .onAppear { WindowActivation.shown() }
                 .onDisappear { WindowActivation.hidden() }
         }
-        .defaultSize(width: 560, height: 700)
+        .defaultSize(width: 660, height: 700)
         .defaultLaunchBehavior(.suppressed)
     }
 }
@@ -72,10 +72,15 @@ private struct MenuBarLabel: View {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let args = ProcessInfo.processInfo.arguments
+        // `open -n -a MacActivity --args --diagnose` works beside a running copy, so it mustn't record.
+        if args.contains("--diagnose") {
+            Tracker.writeDiagnostics()
+            exit(0)
+        }
         Tracker.shared.start()
 
         // `open -a MacActivity --args --enable-launch-at-login` (or --disable-…) from a shell.
-        let args = ProcessInfo.processInfo.arguments
         do {
             if args.contains("--enable-launch-at-login") { try SMAppService.mainApp.register() }
             if args.contains("--disable-launch-at-login") { try SMAppService.mainApp.unregister() }
@@ -84,7 +89,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         // Adds the app to System Settings → Accessibility and opens that pane.
         if args.contains("--request-accessibility") { Tracker.shared.requestAccessibility() }
-        if args.contains("--diagnose") { Tracker.writeDiagnostics() }
 
         if !UserDefaults.standard.bool(forKey: "hasLaunchedBefore") {
             UserDefaults.standard.set(true, forKey: "hasLaunchedBefore")

@@ -5,6 +5,13 @@ struct DaySummary {
     struct TitleKey: Hashable {
         let app: String
         let title: String
+        let site: String
+        let category: String
+    }
+
+    struct SiteKey: Hashable {
+        let site: String
+        let app: String
         let category: String
     }
 
@@ -19,11 +26,12 @@ struct DaySummary {
     private(set) var total: TimeInterval = 0
     private(set) var apps: [String: (bundleID: String, duration: TimeInterval)] = [:]
     private(set) var titles: [TitleKey: TimeInterval] = [:]
+    private(set) var sites: [SiteKey: TimeInterval] = [:]
     /// Time per app, keyed by start of hour.
     private(set) var hours: [Date: [String: TimeInterval]] = [:]
     /// Stretches in one app, bridging gaps under a minute.
     private(set) var blocks: [Block] = []
-    /// Time per app within each category. Title rules can spread an app over several.
+    /// Time per app within each category. Rules can spread an app over several.
     private(set) var categories: [String: [String: TimeInterval]] = [:]
     private(set) var categoryHours: [Date: [String: TimeInterval]] = [:]
     private(set) var categoryBlocks: [Block] = []
@@ -39,7 +47,8 @@ struct DaySummary {
             total += e.duration
             categories[category, default: [:]][e.app, default: 0] += e.duration
             apps[e.app, default: (e.bundleID, 0)].duration += e.duration
-            titles[TitleKey(app: e.app, title: e.title, category: category), default: 0] += e.duration
+            titles[TitleKey(app: e.app, title: e.title, site: e.site, category: category), default: 0] += e.duration
+            if !e.site.isEmpty { sites[SiteKey(site: e.site, app: e.app, category: category), default: 0] += e.duration }
 
             var cursor = e.start
             while cursor < e.end {
@@ -78,6 +87,7 @@ struct PreviousPeriod {
     let apps: [String: TimeInterval]
     /// Time per app within each category.
     let categories: [String: [String: TimeInterval]]
+    let sites: [DaySummary.SiteKey: TimeInterval]
 
     var dailyAverage: TimeInterval { activeDays > 0 ? total / Double(activeDays) : 0 }
 }
@@ -90,7 +100,7 @@ actor ReportLoader {
     private var cache: [DateInterval: DaySummary] = [:]
     private var generation = 0
     private var categories = CategorySet.standard
-    /// Matching title rules is slow next to a lookup, and titles repeat a lot.
+    /// Matching rules is slow next to a lookup, and titles repeat a lot.
     private var categoryCache: [ActivityEvent.Window: String] = [:]
 
     /// The tracker can still move the end of a recent event (e.g. trimming idle time), so a
@@ -118,12 +128,14 @@ actor ReportLoader {
             guard let days = summaries(in: p, now: now, calendar: calendar) else { return nil }
             var apps: [String: TimeInterval] = [:]
             var perCategory: [String: [String: TimeInterval]] = [:]
+            var sites: [DaySummary.SiteKey: TimeInterval] = [:]
             for d in days {
                 for (app, usage) in d.apps { apps[app, default: 0] += usage.duration }
                 for (id, usage) in d.categories { perCategory[id, default: [:]].merge(usage, uniquingKeysWith: +) }
+                sites.merge(d.sites, uniquingKeysWith: +)
             }
             previous = PreviousPeriod(interval: p, total: days.reduce(0) { $0 + $1.total },
-                                      activeDays: days.filter { $0.total > 0 }.count, apps: apps, categories: perCategory)
+                                      activeDays: days.filter { $0.total > 0 }.count, apps: apps, categories: perCategory, sites: sites)
         }
         return Report(days: days, interval: interval, kind: kind, grouping: grouping, categories: categories,
                       previous: previous, calendar: calendar)
@@ -150,7 +162,7 @@ actor ReportLoader {
 
     private func category(of e: ActivityEvent) -> String {
         if let cached = categoryCache[e.window] { return cached }
-        let id = categories.category(app: e.app, bundleID: e.bundleID, title: e.title)
+        let id = categories.category(app: e.app, bundleID: e.bundleID, title: e.title, site: e.site)
         categoryCache[e.window] = id
         return id
     }

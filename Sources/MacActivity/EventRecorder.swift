@@ -24,8 +24,8 @@ final class EventRecorder {
     }
 
     /// Records a sample. Returns true if it started a new event.
-    func record(app: String, bundleID: String, title: String, at now: Date, lastPresence: Date) -> Bool {
-        let key = [bundleID, app, title]
+    func record(app: String, bundleID: String, title: String, site: String, at now: Date, lastPresence: Date) -> Bool {
+        let key = [bundleID, app, title, site]
         if openKey != nil, let open = recent.last, now.timeIntervalSince(open.end) <= maxGap {
             db.updateEnd(id: open.id, end: now)
             recent[recent.count - 1].end = now
@@ -37,7 +37,7 @@ final class EventRecorder {
         // Something changed (or there's no open event): start a new one.
         openKey = nil
         forgetEvents(before: lastPresence)
-        if let id = db.insert(start: now, end: now, app: app, bundleID: bundleID, title: title) {
+        if let id = db.insert(start: now, end: now, app: app, bundleID: bundleID, title: title, site: site) {
             recent.append(Entry(id: id, start: now, end: now))
             openKey = key
         }

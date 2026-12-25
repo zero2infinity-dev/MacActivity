@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject private var exclusions = Exclusions.shared
     @AppStorage("trackTitles") private var trackTitles = true
+    @AppStorage("trackSites") private var trackSites = true
     @AppStorage("afkMinutes") private var afkMinutes = 3.0
     @AppStorage("countMedia") private var countMedia = true
     @AppStorage("showMenuBarTime") private var showMenuBarTime = true
@@ -17,7 +18,11 @@ struct SettingsView: View {
         Form {
             Section("Tracking") {
                 Toggle("Record window titles", isOn: $trackTitles)
-                if trackTitles && !tracker.accessibilityGranted {
+                Toggle(isOn: $trackSites) {
+                    Text("Record websites")
+                    Text("Only the site, such as example.com, never the full address.")
+                }
+                if (trackTitles || trackSites) && !tracker.accessibilityGranted {
                     HStack {
                         Label("Needs Accessibility permission", systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
@@ -37,7 +42,7 @@ struct SettingsView: View {
             Section {
                 Picker("Private browser windows", selection: $exclusions.privateWindows) {
                     Text("Record normally").tag(TrackingRule.full)
-                    Text("Don't record titles").tag(TrackingRule.noTitle)
+                    Text("Don't record titles or sites").tag(TrackingRule.noTitle)
                     Text("Don't track").tag(TrackingRule.ignore)
                 }
                 ForEach($exclusions.apps) { $entry in
@@ -47,7 +52,7 @@ struct SettingsView: View {
                         Spacer()
                         Picker("Rule for \(entry.name)", selection: $entry.rule) {
                             Text("Don't track").tag(TrackingRule.ignore)
-                            Text("Don't record titles").tag(TrackingRule.noTitle)
+                            Text(AutomaticCategory.browsers.contains(entry.bundleID) ? "Don't record titles or sites" : "Don't record titles").tag(TrackingRule.noTitle)
                         }
                         .labelsHidden()
                         .fixedSize()

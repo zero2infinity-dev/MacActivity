@@ -46,6 +46,13 @@ struct AppUsage: Identifiable {
     let duration: TimeInterval
 }
 
+struct SiteUsage: Identifiable {
+    var id: String { site }
+    let site: String
+    let color: Color
+    let duration: TimeInterval
+}
+
 struct TitleUsage: Identifiable {
     let id: String
     let app: String
@@ -105,11 +112,14 @@ struct Report {
     let previous: PreviousPeriod?
     private let appsByCategory: [String: [AppUsage]]
     private let appColors: [String: Color]
+    private let categoryColors: [String: Color]
+    private let siteUsage: [DaySummary.SiteKey: TimeInterval]
     private let topTitles: [TitleFilter: [TitleUsage]]
 
     private struct TitleFilter: Hashable {
         let app: String?
         let category: String?
+        let site: String?
     }
 
     init(days: [DaySummary], interval: DateInterval, kind: RangeKind, grouping: Grouping, categories set: CategorySet, previous: PreviousPeriod? = nil, calendar: Calendar = .current) {
@@ -144,6 +154,7 @@ struct Report {
                               duration: usage.values.reduce(0, +))
             }
             .sorted { $0.duration > $1.duration }
+        categoryColors = Dictionary(uniqueKeysWithValues: allCategories.map { ($0.id, $0.color) })
         categories = allCategories.filter { $0.duration >= 1 }
         appsByCategory = byCategory.mapValues { usage in
             usage.filter { $0.value >= 1 }
@@ -220,20 +231,32 @@ struct Report {
         dailyTotals = Dictionary(uniqueKeysWithValues: days.filter { $0.total > 0 }.map { ($0.day, $0.total) })
         activeDays = dailyTotals.count
 
-        // Window titles, ranked here so redrawing the dashboard doesn't have to.
+        siteUsage = days.reduce(into: [:]) { $0.merge($1.sites, uniquingKeysWith: +) }
+
+        // Window titles, ranked here so redrawing the dashboard doesn't have to. One title can
+        // appear on several websites and in several categories. That only makes a difference when
+        // looking at one of them; otherwise its time is added up.
         var titles: [DaySummary.TitleKey: TimeInterval] = [:]
         for d in days { titles.merge(d.titles, uniquingKeysWith: +) }
-        let ranked = titles
-            .filter { $0.value >= 1 }
-            .sorted { $0.value > $1.value }
-            .map { TitleUsage(id: [$0.key.app, $0.key.title, $0.key.category].joined(separator: "\u{1F}"), app: $0.key.app,
-                              title: $0.key.title, category: $0.key.category, duration: $0.value) }
         var topTitles: [TitleFilter: [TitleUsage]] = [:]
-        for t in ranked {
-            for app in [nil, t.app] {
-                for category in [nil, t.category] {
-                    let filter = TitleFilter(app: app, category: category)
-                    if topTitles[filter]?.count ?? 0 < Self.titleLimit { topTitles[filter, default: []].append(t) }
+        for bySite in [false, true] {
+            for byCategory in [false, true] {
+                var merged: [DaySummary.TitleKey: (total: TimeInterval, category: String, largest: TimeInterval)] = [:]
+                for (key, t) in titles where !bySite || !key.site.isEmpty {
+                    let row = DaySummary.TitleKey(app: key.app, title: key.title, site: bySite ? key.site : "",
+                                                  category: byCategory ? key.category : "")
+                    var usage = merged[row] ?? (0, key.category, 0)
+                    usage.total += t
+                    if t > usage.largest { (usage.category, usage.largest) = (key.category, t) }
+                    merged[row] = usage
+                }
+                for (row, usage) in merged.filter({ $0.value.total >= 1 }).sorted(by: { $0.value.total > $1.value.total }) {
+                    let title = TitleUsage(id: row.app + "\u{1F}" + row.title, app: row.app, title: row.title,
+                                           category: usage.category, duration: usage.total)
+                    for app in [nil, row.app] {
+                        let filter = TitleFilter(app: app, category: byCategory ? row.category : nil, site: bySite ? row.site : nil)
+                        if topTitles[filter]?.count ?? 0 < Self.titleLimit { topTitles[filter, default: []].append(title) }
+                    }
                 }
             }
         }
@@ -245,7 +268,7 @@ struct Report {
 
     func color(for title: TitleUsage) -> Color {
         guard grouping == .category else { return color(for: title.app) }
-        return categories.first { $0.id == title.category }?.color ?? Self.otherColor
+        return categoryColors[title.category] ?? Self.otherColor
     }
 
     func color(ofGroup group: String) -> Color {
@@ -258,9 +281,28 @@ struct Report {
         return appsByCategory[category] ?? []
     }
 
-    /// The most used window titles, of one app or category or of all.
-    func titles(app: String?, category: String?) -> [TitleUsage] {
-        topTitles[TitleFilter(app: app, category: category)] ?? []
+    /// Websites by time spent, in one app or category or in all.
+    func sites(app: String?, category: String?) -> [SiteUsage] {
+        var bySite: [String: (duration: TimeInterval, largest: (key: DaySummary.SiteKey, duration: TimeInterval))] = [:]
+        for (key, t) in siteUsage where (app == nil || key.app == app) && (category == nil || key.category == category) {
+            var usage = bySite[key.site] ?? (0, (key, t))
+            usage.duration += t
+            if t > usage.largest.duration { usage.largest = (key, t) }
+            bySite[key.site] = usage
+        }
+        return bySite
+            .filter { $0.value.duration >= 1 }
+            .map { site, usage in
+                let key = usage.largest.key
+                let color = grouping == .category ? categoryColors[key.category] ?? Self.otherColor : color(for: key.app)
+                return SiteUsage(site: site, color: color, duration: usage.duration)
+            }
+            .sorted { ($1.duration, $0.site) < ($0.duration, $1.site) }
+    }
+
+    /// The most used window titles, of one app, category or website or of all.
+    func titles(app: String?, category: String?, site: String?) -> [TitleUsage] {
+        topTitles[TitleFilter(app: app, category: category, site: site)] ?? []
     }
 }
 

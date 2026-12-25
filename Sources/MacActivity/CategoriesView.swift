@@ -26,16 +26,24 @@ struct CategoriesView: View {
             Section {
                 ForEach($store.set.rules) { $rule in
                     HStack(spacing: 8) {
-                        TextField("Title contains", text: $rule.text, prompt: Text("Title contains…")).labelsHidden()
-                        Picker("Applies to", selection: $rule.scope) {
-                            Text("Any app").tag(TitleRule.anyApp)
-                            Text("Web browsers").tag(TitleRule.browsers)
-                            Divider()
-                            ForEach(apps) { Text($0.app).tag(key($0)) }
-                            if isUnknown(rule.scope) { Text(rule.scope).tag(rule.scope) }
+                        Picker("Match", selection: $rule.match) {
+                            Text("Website").tag(CategoryRule.Match.site)
+                            Text("Title contains").tag(CategoryRule.Match.title)
                         }
                         .labelsHidden()
-                        .frame(width: 150, alignment: .trailing)
+                        .fixedSize()
+                        TextField("Text", text: $rule.text, prompt: Text(rule.match == .site ? "example.com" : "Text")).labelsHidden()
+                        if rule.match == .title {
+                            Picker("Applies to", selection: $rule.scope) {
+                                Text("Any app").tag(CategoryRule.anyApp)
+                                Text("Web browsers").tag(CategoryRule.browsers)
+                                Divider()
+                                ForEach(apps) { Text($0.app).tag(key($0)) }
+                                if isUnknown(rule.scope) { Text(rule.scope).tag(rule.scope) }
+                            }
+                            .labelsHidden()
+                            .frame(width: 150, alignment: .trailing)
+                        }
                         Picker("Category", selection: $rule.category) { categoryOptions }
                             .labelsHidden()
                             .frame(width: 150, alignment: .trailing)
@@ -43,13 +51,13 @@ struct CategoriesView: View {
                     }
                 }
                 Button("Add Rule") {
-                    store.set.rules.append(TitleRule(text: "", scope: TitleRule.anyApp, category: store.set.categories.first?.id ?? ""))
+                    store.set.rules.append(.site("", category: store.set.categories.first?.id ?? ""))
                 }
                 .disabled(store.set.categories.isEmpty)
             } header: {
-                Text("Window title rules")
+                Text("Rules")
             } footer: {
-                caption("A window whose title contains the text goes into that category instead of its app's. If several match, the first one counts.")
+                caption("Matching websites (including their subdomains) and windows go into the rule's category instead of their app's. If several rules match, the first one counts.")
             }
 
             Section {
@@ -81,18 +89,18 @@ struct CategoriesView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 520, idealWidth: 560, minHeight: 400, idealHeight: 700)
+        .frame(minWidth: 620, idealWidth: 660, minHeight: 400, idealHeight: 700)
         .onAppear { apps = tracker.db.allApps() }
         .confirmationDialog("Delete “\(deleting?.name ?? "")”?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
                             presenting: deleting) { category in
             Button("Delete Category", role: .destructive) { store.set.remove(category.id) }
         } message: { _ in
-            Text("Its title rules are removed and its apps go back to automatic. Recorded activity is kept.")
+            Text("Its rules are removed and its apps go back to automatic. Recorded activity is kept.")
         }
         .confirmationDialog("Restore the default categories?", isPresented: $confirmReset) {
             Button("Restore Defaults", role: .destructive) { store.set = .standard }
         } message: {
-            Text("Your own categories, app choices and title rules are removed. Recorded activity is kept.")
+            Text("Your own categories, app choices and rules are removed. Recorded activity is kept.")
         }
     }
 
@@ -104,7 +112,7 @@ struct CategoriesView: View {
 
     /// A rule for an app whose activity has since been deleted.
     private func isUnknown(_ scope: String) -> Bool {
-        scope != TitleRule.anyApp && scope != TitleRule.browsers && !apps.contains { key($0) == scope }
+        scope != CategoryRule.anyApp && scope != CategoryRule.browsers && !apps.contains { key($0) == scope }
     }
 
     private func assignment(_ key: String) -> Binding<String?> {

@@ -11,6 +11,8 @@ struct ActivityEvent: Identifiable, Hashable {
     let app: String
     let bundleID: String
     let title: String
+    /// Website shown, e.g. "example.com". Empty for anything but a browser.
+    let site: String
 
     var duration: TimeInterval { max(0, end.timeIntervalSince(start)) }
 
@@ -19,8 +21,9 @@ struct ActivityEvent: Identifiable, Hashable {
         let app: String
         let bundleID: String
         let title: String
+        let site: String
     }
-    var window: Window { Window(app: app, bundleID: bundleID, title: title) }
+    var window: Window { Window(app: app, bundleID: bundleID, title: title, site: site) }
 }
 
 /// Minimal SQLite store: a single `events` table.
@@ -60,9 +63,12 @@ final class Database {
                 end       REAL NOT NULL,
                 app       TEXT NOT NULL,
                 bundle_id TEXT NOT NULL DEFAULT '',
-                title     TEXT NOT NULL DEFAULT ''
+                title     TEXT NOT NULL DEFAULT '',
+                site      TEXT NOT NULL DEFAULT ''
             )
             """)
+        // Databases from before websites were tracked. Fails harmlessly if the column is there.
+        exec("ALTER TABLE events ADD COLUMN site TEXT NOT NULL DEFAULT ''")
         exec("CREATE INDEX IF NOT EXISTS events_start ON events(start)")
     }
 
@@ -79,14 +85,15 @@ final class Database {
     }
 
     @discardableResult
-    func insert(start: Date, end: Date, app: String, bundleID: String, title: String) -> Int64? {
-        guard let s = prepare("INSERT INTO events (start, end, app, bundle_id, title) VALUES (?, ?, ?, ?, ?)") else { return nil }
+    func insert(start: Date, end: Date, app: String, bundleID: String, title: String, site: String) -> Int64? {
+        guard let s = prepare("INSERT INTO events (start, end, app, bundle_id, title, site) VALUES (?, ?, ?, ?, ?, ?)") else { return nil }
         defer { sqlite3_finalize(s) }
         sqlite3_bind_double(s, 1, start.timeIntervalSince1970)
         sqlite3_bind_double(s, 2, end.timeIntervalSince1970)
         sqlite3_bind_text(s, 3, app, -1, SQLITE_TRANSIENT)
         sqlite3_bind_text(s, 4, bundleID, -1, SQLITE_TRANSIENT)
         sqlite3_bind_text(s, 5, title, -1, SQLITE_TRANSIENT)
+        sqlite3_bind_text(s, 6, site, -1, SQLITE_TRANSIENT)
         guard sqlite3_step(s) == SQLITE_DONE else { return nil }
         return sqlite3_last_insert_rowid(db)
     }
@@ -108,7 +115,7 @@ final class Database {
 
     /// Events overlapping `interval`, clipped to it, ordered by start.
     func events(in interval: DateInterval) -> [ActivityEvent] {
-        let sql = "SELECT id, start, end, app, bundle_id, title FROM events WHERE start >= ? AND start < ? AND end > ? ORDER BY start"
+        let sql = "SELECT id, start, end, app, bundle_id, title, site FROM events WHERE start >= ? AND start < ? AND end > ? ORDER BY start"
         guard let s = prepare(sql) else { return [] }
         defer { sqlite3_finalize(s) }
         let lo = interval.start.timeIntervalSince1970
@@ -128,7 +135,8 @@ final class Database {
                 end: Date(timeIntervalSince1970: end),
                 app: Self.text(s, 3),
                 bundleID: Self.text(s, 4),
-                title: Self.text(s, 5)
+                title: Self.text(s, 5),
+                site: Self.text(s, 6)
             ))
         }
         return result

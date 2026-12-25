@@ -10,6 +10,7 @@ struct DashboardView: View {
     @ViewState private var report: Report?
     @ViewState private var selectedApp: String?
     @ViewState private var selectedCategory: String?
+    @ViewState private var selectedSite: String?
     @AppStorage("chartGrouping") private var grouping: Grouping = .category
     @ObservedObject private var categories = CategoryStore.shared
     @ViewState private var hovered: TimelineBlock?
@@ -45,6 +46,7 @@ struct DashboardView: View {
                         distribution(report)
                         categoriesCard(report)
                         if report.kind != .day { dailyAverages(report) }
+                        if !report.sites(app: nil, category: nil).isEmpty { sitesCard(report) }
                         HStack(alignment: .top, spacing: 18) {
                             appsList(report)
                             titlesList(report)
@@ -85,6 +87,9 @@ struct DashboardView: View {
             }
             if let selectedCategory, !r.categories.contains(where: { $0.id == selectedCategory }) { self.selectedCategory = nil }
             if let selectedApp, !r.apps(in: selectedCategory).contains(where: { $0.app == selectedApp }) { self.selectedApp = nil }
+            if let selectedSite, !r.sites(app: selectedApp, category: selectedCategory).contains(where: { $0.site == selectedSite }) {
+                self.selectedSite = nil
+            }
             report = r
         }
     }
@@ -510,6 +515,7 @@ struct DashboardView: View {
                     Button {
                         selectedCategory = selected ? nil : category.id
                         selectedApp = nil
+                        selectedSite = nil
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack {
@@ -553,6 +559,73 @@ struct DashboardView: View {
         .pickerStyle(.menu)
     }
 
+    // MARK: Websites
+
+    private func sitesCard(_ r: Report) -> some View {
+        let sites = r.sites(app: selectedApp, category: selectedCategory)
+        let shown = sites.prefix(20)
+        let total = sites.reduce(0) { $0 + $1.duration }
+        let set = categories.set
+        return Card {
+            HStack {
+                Text("Websites").font(.headline)
+                Spacer()
+                let filters = [r.categories.first { $0.id == selectedCategory }?.name, selectedApp].compactMap { $0 }
+                Text(filters.joined(separator: ", ")).foregroundStyle(.secondary)
+            }
+            if sites.isEmpty {
+                Text("No websites recorded.").foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible())], alignment: .leading, spacing: 4) {
+                ForEach(shown) { site in
+                    let selected = selectedSite == site.site
+                    Button {
+                        selectedSite = selected ? nil : site.site
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(site.site).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                change(site.duration, r) { previous in
+                                    previous.sites.reduce(0) { sum, usage in
+                                        let key = usage.key
+                                        return key.site == site.site && selectedApp ?? key.app == key.app
+                                            && selectedCategory ?? key.category == key.category ? sum + usage.value : sum
+                                    }
+                                }
+                                Text(formatDuration(site.duration))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                                Text(percent(site.duration, of: total))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.tertiary)
+                                    .frame(width: 40, alignment: .trailing)
+                            }
+                            UsageBar(fraction: site.duration / (shown.first?.duration ?? 1), color: site.color)
+                        }
+                        .padding(6)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Color.accentColor.opacity(0.15) : .clear))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(selected ? "Show all window titles" : "Show only the window titles on \(site.site)")
+                    .contextMenu {
+                        Picker("Category", selection: Binding { set.assignment(ofSite: site.site) } set: { categories.set.assign(site: site.site, to: $0) }) {
+                            Text("Automatic").tag(String?.none)
+                            Divider()
+                            ForEach(set.categories) { Text(set.labels[$0.id] ?? "").tag(Optional($0.id)) }
+                        }
+                        .pickerStyle(.menu)
+                    }
+                }
+            }
+            if !sites.isEmpty {
+                totalRow(hidden: sites.count - shown.count, of: "website") { Text(formatDuration(total)) }
+                    .padding(.horizontal, 6)
+            }
+        }
+    }
+
     // MARK: Daily average per app
 
     private func dailyAverages(_ r: Report) -> some View {
@@ -592,23 +665,22 @@ struct DashboardView: View {
                     .font(.callout)
                 }
             }
-            totalRow(r, hidden: r.apps.count - shown.count) {
-                Text("\(formatDuration(r.total / days)) / day")
+            if !shown.isEmpty {
+                totalRow(hidden: r.apps.count - shown.count) { Text("\(formatDuration(r.total / days)) / day") }
             }
         }
     }
 
     // MARK: Lists
 
-    /// Closes an app list. The total covers every app, including those the list leaves out.
-    @ViewBuilder
-    private func totalRow(_ r: Report, hidden: Int, @ViewBuilder value: () -> some View) -> some View {
-        if !r.apps.isEmpty {
+    /// Closes a list. The total covers everything, including what the list leaves out.
+    private func totalRow(hidden: Int, of noun: String = "app", @ViewBuilder value: () -> some View) -> some View {
+        Group {
             Divider()
             HStack(spacing: 8) {
                 Text("Total").fontWeight(.semibold)
                 if hidden > 0 {
-                    Text("including \(hidden) more app\(hidden == 1 ? "" : "s")").foregroundStyle(.secondary)
+                    Text("including \(hidden) more \(noun)\(hidden == 1 ? "" : "s")").foregroundStyle(.secondary)
                 }
                 Spacer()
                 value().fontWeight(.semibold).monospacedDigit()
@@ -629,6 +701,7 @@ struct DashboardView: View {
                     Button {
                         selectedCategory = nil
                         selectedApp = nil
+                        selectedSite = nil
                     } label: {
                         Label(category.name, systemImage: "xmark.circle.fill")
                     }
@@ -644,6 +717,7 @@ struct DashboardView: View {
                 let selected = selectedApp == app.app
                 Button {
                     selectedApp = selected ? nil : app.app
+                    selectedSite = nil
                 } label: {
                     HStack(spacing: 10) {
                         AppIcon(bundleID: app.bundleID, size: 22)
@@ -672,10 +746,10 @@ struct DashboardView: View {
                 .buttonStyle(.plain)
                 .contextMenu { categoryMenu(app) }
             }
-            totalRow(r, hidden: apps.count - shown.count) {
-                Text(formatDuration(total))
+            if !apps.isEmpty {
+                totalRow(hidden: apps.count - shown.count) { Text(formatDuration(total)) }
+                    .padding(.horizontal, 6)
             }
-            .padding(.horizontal, 6)
         }
     }
 
@@ -684,18 +758,18 @@ struct DashboardView: View {
             HStack {
                 Text("Window titles").font(.headline)
                 Spacer()
-                if let selectedApp {
+                if let filter = selectedSite ?? selectedApp {
                     Button {
-                        self.selectedApp = nil
+                        if selectedSite != nil { selectedSite = nil } else { selectedApp = nil }
                     } label: {
-                        Label(selectedApp, systemImage: "xmark.circle.fill")
+                        Label(filter, systemImage: "xmark.circle.fill")
                     }
                     .buttonStyle(.borderless)
                 } else {
                     Text(r.categories.first { $0.id == selectedCategory }?.name ?? "All apps").foregroundStyle(.secondary)
                 }
             }
-            let titles = r.titles(app: selectedApp, category: selectedCategory)
+            let titles = r.titles(app: selectedApp, category: selectedCategory, site: selectedSite)
             if !tracker.accessibilityGranted {
                 Text("Window titles need Accessibility permission. Grant it in Settings.")
                     .font(.callout)
@@ -740,12 +814,12 @@ struct DashboardView: View {
 
         func quote(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
         let iso = ISO8601DateFormatter()
-        var csv = "start,end,duration_seconds,app,bundle_id,title,category\n"
+        var csv = "start,end,duration_seconds,app,bundle_id,title,category,website\n"
         let set = categories.set, labels = set.labels
         for e in tracker.db.events(in: interval) {
-            let category = labels[set.category(app: e.app, bundleID: e.bundleID, title: e.title)] ?? ""
+            let category = labels[set.category(app: e.app, bundleID: e.bundleID, title: e.title, site: e.site)] ?? ""
             csv += [iso.string(from: e.start), iso.string(from: e.end), String(Int(e.duration.rounded())),
-                    quote(e.app), quote(e.bundleID), quote(e.title), quote(category)].joined(separator: ",") + "\n"
+                    quote(e.app), quote(e.bundleID), quote(e.title), quote(category), quote(e.site)].joined(separator: ",") + "\n"
         }
         try? csv.write(to: url, atomically: true, encoding: .utf8)
     }
