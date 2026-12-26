@@ -93,7 +93,11 @@ struct Report {
     let interval: DateInterval
     let kind: RangeKind
     let loadedAt = Date()
+    /// What the report was narrowed down to, if not empty.
+    let search: SearchQuery
     let total: TimeInterval
+    /// Includes the activity the search left out.
+    let unfilteredTotal: TimeInterval
     let apps: [AppUsage]
     let categories: [CategoryUsage]
     let grouping: Grouping
@@ -122,11 +126,13 @@ struct Report {
         let site: String?
     }
 
-    init(days: [DaySummary], interval: DateInterval, kind: RangeKind, grouping: Grouping, categories set: CategorySet, previous: PreviousPeriod? = nil, calendar: Calendar = .current) {
+    init(days: [DaySummary], interval: DateInterval, kind: RangeKind, grouping: Grouping, categories set: CategorySet, search: SearchQuery = SearchQuery(), previous: PreviousPeriod? = nil, calendar: Calendar = .current) {
         self.interval = interval
         self.kind = kind
         self.grouping = grouping
         self.previous = previous
+        self.search = search
+        unfilteredTotal = days.reduce(0) { $0 + $1.unfilteredTotal }
         total = days.reduce(0) { $0 + $1.total }
         firstActivity = days.lazy.compactMap(\.first).first
         lastActivity = days.compactMap(\.last).max()

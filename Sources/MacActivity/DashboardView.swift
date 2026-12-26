@@ -18,6 +18,8 @@ struct DashboardView: View {
     @ViewState private var hoveredDay: Date?
     @ViewState private var loading: Task<Void, Never>?
     @ViewState private var pickingDate = false
+    @ViewState private var searchText = ""
+    @FocusState private var searchFocused: Bool
 
     private static let loader = ReportLoader()
 
@@ -29,17 +31,25 @@ struct DashboardView: View {
 
     private var isCurrent: Bool { interval.contains(Date()) }
 
-    /// The report on screen is for another period, while the requested one loads.
+    private var search: SearchQuery { SearchQuery(searchText) }
+
+    /// Arrow keys move the cursor while editing a search.
+    private var isEditingSearch: Bool { searchFocused && !searchText.isEmpty }
+
+    /// The report on screen is for another period or search, while the requested one loads.
     private var isStale: Bool {
         guard let report else { return false }
-        return report.kind != kind || report.interval != interval
+        return report.kind != kind || report.interval != interval || report.search != search
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 header
-                if let report {
+                searchBar
+                if let report, report.total == 0, !report.search.isEmpty {
+                    noMatches(report)
+                } else if let report {
                     VStack(alignment: .leading, spacing: 18) {
                         summary(report)
                         if report.kind == .year { heatmap(report) } else { timeline(report) }
@@ -60,23 +70,31 @@ struct DashboardView: View {
             .padding(24)
         }
         .frame(minWidth: 900, minHeight: 640)
-        .onAppear(perform: reload)
+        .onAppear {
+            reload()
+            // The window would otherwise open with the cursor in the search field.
+            DispatchQueue.main.async { searchFocused = false }
+        }
         .onDisappear { loading?.cancel() }
         .onChange(of: kind) { reload() }
         .onChange(of: interval) { reload() }
         .onChange(of: tracker.dataGeneration) { reload() }
         .onChange(of: categories.set) { reload() }
         .onChange(of: grouping) { reload() }
+        // Waits for a pause in typing.
+        .onChange(of: search) { reload(after: search.isEmpty ? .zero : .milliseconds(200)) }
         .onChange(of: tracker.revision) { refresh() }
     }
 
     /// Loads the selected period, replacing any load still running.
-    private func reload() {
+    private func reload(after delay: Duration = .zero) {
         loading?.cancel()
-        let kind = kind, interval = interval, generation = tracker.dataGeneration, grouping = grouping, set = categories.set
+        let kind = kind, interval = interval, generation = tracker.dataGeneration, grouping = grouping, set = categories.set, search = search
         loading = Task {
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled else { return }
             let loaded = await Self.loader.load(kind: kind, interval: interval, generation: generation, grouping: grouping,
-                                                categories: set, compare: true)
+                                                categories: set, search: search, compare: true)
             guard !Task.isCancelled else { return }
             loading = nil
             guard let r = loaded else { return }
@@ -125,10 +143,10 @@ struct DashboardView: View {
             .frame(width: 260)
 
             Button { step(-1) } label: { Image(systemName: "chevron.left") }
-                .keyboardShortcut(.leftArrow, modifiers: [])
+                .keyboardShortcut(isEditingSearch ? nil : KeyboardShortcut(.leftArrow, modifiers: []))
                 .help("Previous \(kind.rawValue.lowercased()) (←)")
             Button { step(1) } label: { Image(systemName: "chevron.right") }
-                .keyboardShortcut(.rightArrow, modifiers: [])
+                .keyboardShortcut(isEditingSearch ? nil : KeyboardShortcut(.rightArrow, modifiers: []))
                 .help("Next \(kind.rawValue.lowercased()) (→)")
                 .disabled(isCurrent)
             Button("Today") { anchor = Date() }
@@ -162,8 +180,68 @@ struct DashboardView: View {
             .fixedSize()
             .help("What the colours stand for")
             Button { exportCSV() } label: { Label("Export CSV", systemImage: "square.and.arrow.up") }
+                .help(search.isEmpty ? "Export this \(kind.rawValue.lowercased())" : "Export what the search found")
             Button { openWindow(id: "settings") } label: { Image(systemName: "gearshape") }
                 .help("Settings")
+        }
+    }
+
+    // MARK: Search
+
+    private var searchBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Search apps, window titles and websites", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .focused($searchFocused)
+                    // Hands the arrow keys back, to step through periods with the search in place.
+                    .onSubmit { searchFocused = false }
+                    .onExitCommand(perform: clearSearch)
+                if !searchText.isEmpty {
+                    Button(action: clearSearch) { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.secondary)
+                        .help("Clear search (esc)")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .controlBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(searchFocused ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: searchFocused ? 1.5 : 0.5))
+            .background {
+                Button("Search") { searchFocused = true }
+                    .keyboardShortcut("f")
+                    .hidden()
+            }
+            .help("Search (⌘F)")
+
+            if let report, !report.search.isEmpty, !isStale, report.total > 0 {
+                let share = report.total / report.unfilteredTotal < 0.005 ? "under 1%" : percent(report.total, of: report.unfilteredTotal)
+                Text("\(formatDuration(report.total)), \(share) of active time")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .fixedSize()
+            }
+        }
+    }
+
+    private func clearSearch() {
+        searchText = ""
+        searchFocused = false
+    }
+
+    private func noMatches(_ r: Report) -> some View {
+        Card {
+            VStack(spacing: 10) {
+                Text(isStale ? "Searching…" : "No matches in \(rangeTitle)").font(.headline)
+                if !isStale, r.kind != .year {
+                    Button("Search All of \(anchor.formatted(.dateTime.year()))") { kind = .year }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 40)
         }
     }
 
@@ -192,7 +270,7 @@ struct DashboardView: View {
         let previous = r.previous
         let average = r.activeDays > 0 ? r.total / Double(r.activeDays) : 0
         return HStack(spacing: 14) {
-            StatCard(title: "Active time", value: formatDuration(r.total),
+            StatCard(title: r.search.isEmpty ? "Active time" : "Matching time", value: formatDuration(r.total),
                      change: percentChange(r.total, previous?.total, r), help: comparisonHelp(r, previous?.total))
             if r.kind == .day {
                 StatCard(title: "Active span", value: span(r))
@@ -636,7 +714,7 @@ struct DashboardView: View {
             HStack(alignment: .firstTextBaseline) {
                 Text("Daily average by app").font(.headline)
                 Spacer()
-                Text("Over \(r.activeDays) active day\(r.activeDays == 1 ? "" : "s")")
+                Text("Over \(r.activeDays) \(r.search.isEmpty ? "active" : "matching") day\(r.activeDays == 1 ? "" : "s")")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
@@ -810,13 +888,15 @@ struct DashboardView: View {
         panel.allowedContentTypes = [.commaSeparatedText]
         let stamp = interval.start.formatted(.iso8601.year().month().day())
         panel.nameFieldStringValue = "macactivity-\(kind.rawValue.lowercased())-\(stamp).csv"
+        let search = search
+        if !search.isEmpty { panel.message = "Only activity matching “\(search.words.joined(separator: " "))” will be exported." }
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
         func quote(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
         let iso = ISO8601DateFormatter()
         var csv = "start,end,duration_seconds,app,bundle_id,title,category,website\n"
         let set = categories.set, labels = set.labels
-        for e in tracker.db.events(in: interval) {
+        for e in tracker.db.events(in: interval) where search.matches(e.window) {
             let category = labels[set.category(app: e.app, bundleID: e.bundleID, title: e.title, site: e.site)] ?? ""
             csv += [iso.string(from: e.start), iso.string(from: e.end), String(Int(e.duration.rounded())),
                     quote(e.app), quote(e.bundleID), quote(e.title), quote(category), quote(e.site)].joined(separator: ",") + "\n"

@@ -24,6 +24,8 @@ struct DaySummary {
 
     let day: Date
     private(set) var total: TimeInterval = 0
+    /// Includes the activity a search left out.
+    private(set) var unfilteredTotal: TimeInterval = 0
     private(set) var apps: [String: (bundleID: String, duration: TimeInterval)] = [:]
     private(set) var titles: [TitleKey: TimeInterval] = [:]
     private(set) var sites: [SiteKey: TimeInterval] = [:]
@@ -38,11 +40,18 @@ struct DaySummary {
     private(set) var first: Date?
     private(set) var last: Date?
 
-    /// `events` must be clipped to the day and ordered by start.
-    init(day: Date, events: [ActivityEvent], calendar: Calendar, categorize: (ActivityEvent) -> String) {
+    /// `events` must be clipped to the day and ordered by start. Only those that `matches` accepts count.
+    init(day: Date, events: [ActivityEvent], calendar: Calendar, matches: (ActivityEvent) -> Bool, categorize: (ActivityEvent) -> String) {
         self.day = day
         var hour = DateInterval(start: day, duration: 0)
+        // Blocks mustn't run on across activity that was left out.
+        var interrupted = false
         for e in events {
+            unfilteredTotal += e.duration
+            guard matches(e) else {
+                interrupted = true
+                continue
+            }
             let category = categorize(e)
             total += e.duration
             categories[category, default: [:]][e.app, default: 0] += e.duration
@@ -62,15 +71,16 @@ struct DaySummary {
                 cursor = segEnd
             }
 
-            Self.extend(&blocks, with: e, group: e.app)
-            Self.extend(&categoryBlocks, with: e, group: category)
+            Self.extend(&blocks, with: e, group: e.app, interrupted: interrupted)
+            Self.extend(&categoryBlocks, with: e, group: category, interrupted: interrupted)
+            interrupted = false
             first = first ?? e.start
             last = max(last ?? e.end, e.end)
         }
     }
 
-    private static func extend(_ blocks: inout [Block], with e: ActivityEvent, group: String) {
-        if let b = blocks.last, b.group == group, e.start.timeIntervalSince(b.end) < 60 {
+    private static func extend(_ blocks: inout [Block], with e: ActivityEvent, group: String, interrupted: Bool) {
+        if !interrupted, let b = blocks.last, b.group == group, e.start.timeIntervalSince(b.end) < 60 {
             blocks[blocks.count - 1].end = e.end
         } else {
             blocks.append(Block(group: group, start: e.start, end: e.end))
@@ -99,6 +109,10 @@ actor ReportLoader {
     private lazy var db = Database(fileURL: fileURL, readOnly: true)
     private var cache: [DateInterval: DaySummary] = [:]
     private var generation = 0
+    /// Kept apart, so leaving a search is instant.
+    private var searchCache: [DateInterval: DaySummary] = [:]
+    private var search = SearchQuery()
+    private var matchCache: [ActivityEvent.Window: Bool] = [:]
     private var categories = CategorySet.standard
     /// Matching rules is slow next to a lookup, and titles repeat a lot.
     private var categoryCache: [ActivityEvent.Window: String] = [:]
@@ -114,13 +128,19 @@ actor ReportLoader {
     /// Returns nil if the calling task was cancelled. A new `generation` drops the cached days,
     /// as does sorting activity into categories differently.
     func load(kind: RangeKind, interval: DateInterval, generation: Int, grouping: Grouping, categories: CategorySet,
-              compare: Bool, now: Date = Date()) -> Report? {
+              search: SearchQuery = SearchQuery(), compare: Bool, now: Date = Date()) -> Report? {
         if generation != self.generation || !categories.classifiesLike(self.categories) {
             cache.removeAll()
+            searchCache.removeAll()
             categoryCache.removeAll()
             self.generation = generation
         }
         self.categories = categories
+        if search != self.search {
+            searchCache.removeAll()
+            matchCache.removeAll()
+            self.search = search
+        }
         let calendar = Calendar.current
         guard let days = summaries(in: interval, now: now, calendar: calendar) else { return nil }
         var previous: PreviousPeriod?
@@ -138,7 +158,7 @@ actor ReportLoader {
                                       activeDays: days.filter { $0.total > 0 }.count, apps: apps, categories: perCategory, sites: sites)
         }
         return Report(days: days, interval: interval, kind: kind, grouping: grouping, categories: categories,
-                      previous: previous, calendar: calendar)
+                      search: search, previous: previous, calendar: calendar)
     }
 
     private func summaries(in interval: DateInterval, now: Date, calendar: Calendar) -> [DaySummary]? {
@@ -148,16 +168,27 @@ actor ReportLoader {
             if Task.isCancelled { return nil }
             let next = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: day)!)
             let span = DateInterval(start: day, end: min(next, interval.end))
-            if let cached = cache[span] {
+            if let cached = search.isEmpty ? cache[span] : searchCache[span] {
                 result.append(cached)
             } else {
-                let summary = DaySummary(day: day, events: db.events(in: span), calendar: calendar, categorize: category)
-                if span.end == next, next < now.addingTimeInterval(-settleTime) { cache[span] = summary }
+                let summary = DaySummary(day: day, events: db.events(in: span), calendar: calendar,
+                                         matches: matches, categorize: category)
+                if span.end == next, next < now.addingTimeInterval(-settleTime) {
+                    if search.isEmpty { cache[span] = summary } else { searchCache[span] = summary }
+                }
                 result.append(summary)
             }
             day = next
         }
         return result
+    }
+
+    private func matches(_ e: ActivityEvent) -> Bool {
+        if search.isEmpty { return true }
+        if let cached = matchCache[e.window] { return cached }
+        let found = search.matches(e.window)
+        matchCache[e.window] = found
+        return found
     }
 
     private func category(of e: ActivityEvent) -> String {
