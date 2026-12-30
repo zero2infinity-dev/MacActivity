@@ -58,8 +58,10 @@ The first build asks for keychain access. Choose *Always Allow*.
 
 ## Data
 
-`~/Library/Application Support/MacActivity/activity.sqlite` — one `events` table
-(`start`, `end` as Unix seconds, `app`, `bundle_id`, `title`, `site`). Query it with `sqlite3` if you like:
+`~/Library/Application Support/MacActivity/activity.sqlite`. Each distinct app, window title and website is
+stored once, in `windows`; `log` says which was in front when. The `events` view combines them
+(`start`, `end` as Unix seconds, `app`, `bundle_id`, `title`, `site`). Databases from older versions are converted
+at the first launch; older versions can't record to a converted one. Query it with `sqlite3` if you like:
 
 ```bash
 sqlite3 ~/Library/Application\ Support/MacActivity/activity.sqlite \

@@ -13,9 +13,7 @@ struct DashboardView: View {
     @ViewState private var selectedSite: String?
     @AppStorage("chartGrouping") private var grouping: Grouping = .category
     @ObservedObject private var categories = CategoryStore.shared
-    @ViewState private var hovered: TimelineBlock?
-    @ViewState private var barHover: BarHover?
-    @ViewState private var hoveredDay: Date?
+    @ViewState private var exporting = false
     @ViewState private var loading: Task<Void, Never>?
     @ViewState private var pickingDate = false
     @ViewState private var searchText = ""
@@ -52,11 +50,11 @@ struct DashboardView: View {
                 } else if let report {
                     VStack(alignment: .leading, spacing: 18) {
                         summary(report)
-                        if report.kind == .year { heatmap(report) } else { timeline(report) }
-                        distribution(report)
+                        if report.kind == .year { HeatmapCard(report: report) { show(.day, at: $0) }.equatable() } else { TimelineCard(report: report).equatable() }
+                        DistributionCard(report: report) { show(report.kind == .year ? .month : .day, at: $0) }.equatable()
                         categoriesCard(report)
                         if report.kind != .day { dailyAverages(report) }
-                        if !report.sites(app: nil, category: nil).isEmpty { sitesCard(report) }
+                        if report.hasSites { sitesCard(report) }
                         HStack(alignment: .top, spacing: 18) {
                             appsList(report)
                             titlesList(report)
@@ -98,11 +96,6 @@ struct DashboardView: View {
             guard !Task.isCancelled else { return }
             loading = nil
             guard let r = loaded else { return }
-            if isStale || report?.grouping != r.grouping {
-                hovered = nil
-                barHover = nil
-                hoveredDay = nil
-            }
             if let selectedCategory, !r.categories.contains(where: { $0.id == selectedCategory }) { self.selectedCategory = nil }
             if let selectedApp, !r.apps(in: selectedCategory).contains(where: { $0.app == selectedApp }) { self.selectedApp = nil }
             if let selectedSite, !r.sites(app: selectedApp, category: selectedCategory).contains(where: { $0.site == selectedSite }) {
@@ -180,6 +173,7 @@ struct DashboardView: View {
             .fixedSize()
             .help("What the colours stand for")
             Button { exportCSV() } label: { Label("Export CSV", systemImage: "square.and.arrow.up") }
+                .disabled(exporting)
                 .help(search.isEmpty ? "Export this \(kind.rawValue.lowercased())" : "Export what the search found")
             Button { openWindow(id: "settings") } label: { Image(systemName: "gearshape") }
                 .help("Settings")
@@ -348,232 +342,6 @@ struct DashboardView: View {
         return "\(first.formatted(date: .omitted, time: .shortened)) – \(last.formatted(date: .omitted, time: .shortened))"
     }
 
-    // MARK: Timeline
-
-    private func timeline(_ r: Report) -> some View {
-        // Rows are drawn on a numeric axis so blocks fill them, bar a hairline between days.
-        let gap = r.kind == .day ? 0.125 : 0.04
-        return Card {
-            HStack {
-                Text("Timeline").font(.headline)
-                Spacer()
-                if let b = hovered {
-                    Text("\(b.name)  ·  \(b.start.formatted(date: .omitted, time: .shortened)) – \(b.end.formatted(date: .omitted, time: .shortened))  ·  \(formatDuration(b.end.timeIntervalSince(b.start)))")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            Chart(r.blocks) { b in
-                RectangleMark(
-                    xStart: .value("Start", b.startHour),
-                    xEnd: .value("End", b.endHour),
-                    yStart: .value("Day", Double(b.row) + gap),
-                    yEnd: .value("Day", Double(b.row + 1) - gap)
-                )
-                .foregroundStyle(by: .value("Group", b.group))
-                .opacity(hovered == nil || hovered?.id == b.id ? 1 : 0.45)
-            }
-            .chartForegroundStyleScale(domain: r.groups, range: r.groupColors)
-            .chartXScale(domain: 0.0...24.0)
-            .chartYScale(domain: [Double(r.rows.count), 0])
-            .chartXAxis {
-                AxisMarks(values: Array(stride(from: 0.0, through: 24.0, by: 2.0))) { value in
-                    AxisGridLine()
-                    AxisValueLabel {
-                        if let h = value.as(Double.self) { Text("\(Int(h)):00") }
-                    }
-                }
-            }
-            .chartYAxis {
-                if r.kind != .day {
-                    AxisMarks(values: Array(0...r.rows.count)) { _ in AxisGridLine() }
-                    AxisMarks(preset: .aligned, position: .leading, values: r.rows.indices.map { Double($0) + 0.5 }) { value in
-                        AxisValueLabel {
-                            if let y = value.as(Double.self), r.rows.indices.contains(Int(y)) { Text(r.rows[Int(y)]) }
-                        }
-                    }
-                }
-            }
-            .chartLegend(.hidden)
-            .frame(height: timelineHeight(r))
-            .chartOverlay { proxy in
-                GeometryReader { geo in
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let location):
-                                guard let frame = proxy.plotFrame else { return }
-                                let origin = geo[frame].origin
-                                let point = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
-                                if let (hour, y) = proxy.value(at: point, as: (Double, Double).self) {
-                                    let row = Int(y.rounded(.down))
-                                    hovered = r.blocks.first { $0.row == row && $0.startHour <= hour && hour <= $0.endHour }
-                                } else {
-                                    hovered = nil
-                                }
-                            case .ended:
-                                hovered = nil
-                            }
-                        }
-                }
-            }
-        }
-    }
-
-    /// One thin strip for a day; a row per day for a week or month.
-    private func timelineHeight(_ r: Report) -> CGFloat {
-        switch r.kind {
-        case .day: 56
-        case .week: 230
-        case .month, .year: CGFloat(r.rows.count) * 20 + 30
-        }
-    }
-
-    // MARK: Year heatmap
-
-    private func heatmap(_ r: Report) -> some View {
-        Card {
-            HStack {
-                Text("Daily activity").font(.headline)
-                Spacer()
-                if let d = hoveredDay {
-                    Text("\(d.formatted(.dateTime.weekday(.wide).day().month(.wide)))  ·  \(formatDuration(r.dailyTotals[d] ?? 0))")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            YearHeatmap(interval: r.interval, totals: r.dailyTotals, hovered: $hoveredDay) { show(.day, at: $0) }
-        }
-    }
-
-    // MARK: Hourly / daily distribution
-
-    private func distribution(_ r: Report) -> some View {
-        Card {
-            Text(r.kind == .day ? "Activity by hour" : r.kind == .year ? "Activity by month" : "Activity by day").font(.headline)
-            Chart(r.buckets) { b in
-                BarMark(
-                    x: .value("Time", b.bucket, unit: r.kind.bucketUnit),
-                    y: .value(r.kind == .day ? "Minutes" : "Hours", r.kind == .day ? b.duration / 60 : b.duration / 3600)
-                )
-                .foregroundStyle(by: .value("Group", b.group))
-                .opacity(barHover == nil || barHover?.segment.id == b.id ? 1 : 0.4)
-            }
-            .chartForegroundStyleScale(domain: r.groups, range: r.groupColors)
-            .chartXScale(domain: r.interval.start...r.interval.end)
-            .chartXAxis {
-                if r.kind == .day {
-                    AxisMarks(values: .stride(by: .hour, count: 2)) { _ in
-                        AxisGridLine()
-                        AxisValueLabel(format: .dateTime.hour())
-                    }
-                } else if r.kind == .week {
-                    AxisMarks(values: .stride(by: .day)) { _ in
-                        AxisGridLine()
-                        AxisValueLabel(format: .dateTime.weekday(.abbreviated).day(), centered: true)
-                    }
-                } else if r.kind == .month {
-                    AxisMarks(values: .stride(by: .day)) { _ in
-                        AxisGridLine()
-                        AxisValueLabel(format: .dateTime.day(), centered: true)
-                    }
-                } else {
-                    AxisMarks(values: .stride(by: .month)) { _ in
-                        AxisGridLine()
-                        AxisValueLabel(format: .dateTime.month(.abbreviated), centered: true)
-                    }
-                }
-            }
-            .chartYAxis {
-                AxisMarks { value in
-                    AxisGridLine()
-                    AxisValueLabel {
-                        if let v = value.as(Double.self) {
-                            Text(r.kind == .day ? "\(Int(v))m" : String(format: "%gh", v))
-                        }
-                    }
-                }
-            }
-            .chartLegend(position: .bottom, alignment: .leading)
-            .chartOverlay { proxy in
-                GeometryReader { geo in
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                        .onContinuousHover { phase in
-                            switch phase {
-                            case .active(let location):
-                                barHover = barSegment(at: location, proxy: proxy, geo: geo, report: r)
-                            case .ended:
-                                barHover = nil
-                            }
-                        }
-                        .onTapGesture(coordinateSpace: .local) { location in
-                            guard r.kind != .day, let bucket = bucket(at: location, proxy: proxy, geo: geo, report: r) else { return }
-                            show(r.kind == .year ? .month : .day, at: bucket)
-                        }
-                        .pointerStyle(r.kind != .day && barHover != nil ? .link : nil)
-                    if let h = barHover {
-                        BarTooltip(hover: h, color: r.color(ofGroup: h.segment.group), label: bucketLabel(h.segment.bucket, r.kind))
-                            .fixedSize()
-                            .position(tooltipPosition(h.location, in: geo.size))
-                            .allowsHitTesting(false)
-                    }
-                }
-            }
-            .frame(height: 230)
-        }
-    }
-
-    /// Start of the bar column under `location` (overlay coordinates), if anything was recorded in it.
-    private func bucket(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy, report r: Report) -> Date? {
-        guard let frame = proxy.plotFrame, geo[frame].contains(location),
-              let date = proxy.value(atX: location.x - geo[frame].origin.x, as: Date.self),
-              let start = calendar.dateInterval(of: r.kind.bucketUnit, for: date)?.start,
-              r.buckets.contains(where: { $0.bucket == start }) else { return nil }
-        return start
-    }
-
-    /// Finds the stacked bar segment under `location` (overlay coordinates).
-    private func barSegment(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy, report r: Report) -> BarHover? {
-        guard let frame = proxy.plotFrame else { return nil }
-        let origin = geo[frame].origin
-        let point = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
-        guard let (date, value) = proxy.value(at: point, as: (Date, Double).self), value >= 0,
-              let bucket = calendar.dateInterval(of: r.kind.bucketUnit, for: date)?.start else { return nil }
-
-        let segments = r.buckets.filter { $0.bucket == bucket }   // already in stacking order
-        let total = segments.reduce(0) { $0 + $1.duration }
-        let scale: Double = r.kind == .day ? 60 : 3600
-        var cumulative = 0.0
-        for seg in segments {
-            let top = cumulative + seg.duration / scale
-            if value <= top {
-                return BarHover(segment: seg, bucketTotal: total, location: location)
-            }
-            cumulative = top
-        }
-        return nil
-    }
-
-    private func bucketLabel(_ bucket: Date, _ kind: RangeKind) -> String {
-        switch kind {
-        case .day:
-            let end = calendar.date(byAdding: .hour, value: 1, to: bucket) ?? bucket
-            return "\(bucket.formatted(date: .omitted, time: .shortened))–\(end.formatted(date: .omitted, time: .shortened))"
-        case .week, .month:
-            return bucket.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
-        case .year:
-            return bucket.formatted(.dateTime.month(.wide).year())
-        }
-    }
-
-    /// Places the tooltip beside the cursor, flipping sides near the edges.
-    private func tooltipPosition(_ p: CGPoint, in size: CGSize) -> CGPoint {
-        let halfWidth: CGFloat = 110, offset: CGFloat = 16
-        let x = p.x + offset + 2 * halfWidth > size.width ? p.x - offset - halfWidth : p.x + offset + halfWidth
-        let y = min(max(p.y - 30, 30), size.height - 30)
-        return CGPoint(x: x, y: y)
-    }
-
     // MARK: Categories
 
     private func categoriesCard(_ r: Report) -> some View {
@@ -644,6 +412,7 @@ struct DashboardView: View {
         let shown = sites.prefix(20)
         let total = sites.reduce(0) { $0 + $1.duration }
         let set = categories.set
+        let before = r.previous?.sites(app: selectedApp, category: selectedCategory) ?? [:]
         return Card {
             HStack {
                 Text("Websites").font(.headline)
@@ -664,13 +433,7 @@ struct DashboardView: View {
                             HStack {
                                 Text(site.site).lineLimit(1).truncationMode(.middle)
                                 Spacer()
-                                change(site.duration, r) { previous in
-                                    previous.sites.reduce(0) { sum, usage in
-                                        let key = usage.key
-                                        return key.site == site.site && selectedApp ?? key.app == key.app
-                                            && selectedCategory ?? key.category == key.category ? sum + usage.value : sum
-                                    }
-                                }
+                                change(site.duration, r) { _ in before[site.site] }
                                 Text(formatDuration(site.duration))
                                     .monospacedDigit()
                                     .foregroundStyle(.secondary)
@@ -892,16 +655,312 @@ struct DashboardView: View {
         if !search.isEmpty { panel.message = "Only activity matching “\(search.words.joined(separator: " "))” will be exported." }
         guard panel.runModal() == .OK, let url = panel.url else { return }
 
-        func quote(_ s: String) -> String { "\"" + s.replacingOccurrences(of: "\"", with: "\"\"") + "\"" }
-        let iso = ISO8601DateFormatter()
-        var csv = "start,end,duration_seconds,app,bundle_id,title,category,website\n"
-        let set = categories.set, labels = set.labels
-        for e in tracker.db.events(in: interval) where search.matches(e.window) {
-            let category = labels[set.category(app: e.app, bundleID: e.bundleID, title: e.title, site: e.site)] ?? ""
-            csv += [iso.string(from: e.start), iso.string(from: e.end), String(Int(e.duration.rounded())),
-                    quote(e.app), quote(e.bundleID), quote(e.title), quote(category), quote(e.site)].joined(separator: ",") + "\n"
+        let interval = interval, set = categories.set
+        exporting = true
+        Task {
+            // On a connection of its own, so the dashboard stays usable meanwhile.
+            do {
+                try await ReportLoader().exportCSV(of: interval, search: search, categories: set, to: url)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+            exporting = false
         }
-        try? csv.write(to: url, atomically: true, encoding: .utf8)
+    }
+}
+
+// MARK: - Charts
+// Views of their own, so that moving the mouse over one doesn't redraw the whole dashboard,
+// and equatable, so that they are only redrawn for a new report.
+
+private struct TimelineCard: View, Equatable {
+    let report: Report
+    /// Passed on but not observed: a month's chart takes too long to redraw on every mouse move.
+    @ViewState private var hover = TimelineHover()
+
+    static func == (a: Self, b: Self) -> Bool { a.report.id == b.report.id }
+
+    var body: some View {
+        let r = report
+        return Card {
+            HStack {
+                Text("Timeline").font(.headline)
+                Spacer()
+                TimelineHoverLabel(hover: hover)
+            }
+            // Drawn as one plot, since a month can have thousands of blocks.
+            Chart {
+                RectanglePlot(
+                    r.blocks,
+                    xStart: .value("Start", \.startHour),
+                    xEnd: .value("End", \.endHour),
+                    yStart: .value("Day", \.top),
+                    yEnd: .value("Day", \.bottom)
+                )
+                .foregroundStyle(by: .value("Group", \.group))
+            }
+            .chartForegroundStyleScale(domain: r.groups, range: r.groupColors)
+            .chartXScale(domain: 0.0...24.0)
+            .chartYScale(domain: [Double(r.rows.count), 0])
+            .chartXAxis {
+                AxisMarks(values: Array(stride(from: 0.0, through: 24.0, by: 2.0))) { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let h = value.as(Double.self) { Text("\(Int(h)):00") }
+                    }
+                }
+            }
+            .chartYAxis {
+                if r.kind != .day {
+                    AxisMarks(values: Array(0...r.rows.count)) { _ in AxisGridLine() }
+                    AxisMarks(preset: .aligned, position: .leading, values: r.rows.indices.map { Double($0) + 0.5 }) { value in
+                        AxisValueLabel {
+                            if let y = value.as(Double.self), r.rows.indices.contains(Int(y)) { Text(r.rows[Int(y)]) }
+                        }
+                    }
+                }
+            }
+            .chartLegend(.hidden)
+            .frame(height: timelineHeight(r))
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    TimelineOverlay(report: r, hover: hover, proxy: proxy, geo: geo)
+                }
+            }
+        }
+        .onChange(of: report.subject) { hover.block = nil }
+    }
+
+    /// One thin strip for a day; a row per day for a week or month.
+    private func timelineHeight(_ r: Report) -> CGFloat {
+        switch r.kind {
+        case .day: 56
+        case .week: 230
+        case .month, .year: CGFloat(r.rows.count) * 20 + 30
+        }
+    }
+}
+
+private final class TimelineHover: ObservableObject {
+    @Published var block: TimelineBlock?
+}
+
+private struct TimelineHoverLabel: View {
+    @ObservedObject var hover: TimelineHover
+
+    var body: some View {
+        if let b = hover.block {
+            Text("\(b.name)  ·  \(b.start.formatted(date: .omitted, time: .shortened)) – \(b.end.formatted(date: .omitted, time: .shortened))  ·  \(formatDuration(b.end.timeIntervalSince(b.start)))")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Tracks the mouse and makes the block under it stand out.
+private struct TimelineOverlay: View {
+    let report: Report
+    @ObservedObject var hover: TimelineHover
+    let proxy: ChartProxy
+    let geo: GeometryProxy
+
+    var body: some View {
+        let r = report
+        ZStack(alignment: .topLeading) {
+            // Fading the rest with a cover leaves the chart itself alone while the mouse moves.
+            if let b = hover.block, let plot = proxy.plotFrame, let x0 = proxy.position(forX: b.startHour), let x1 = proxy.position(forX: b.endHour),
+               let y0 = proxy.position(forY: b.top), let y1 = proxy.position(forY: b.bottom) {
+                let frame = geo[plot]
+                Rectangle().fill(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+                    .frame(width: frame.width, height: frame.height)
+                    .offset(x: frame.minX, y: frame.minY)
+                Rectangle().fill(r.color(ofGroup: b.group))
+                    .frame(width: max(1, x1 - x0), height: abs(y1 - y0))
+                    .offset(x: frame.minX + x0, y: frame.minY + min(y0, y1))
+            }
+            Rectangle().fill(.clear).contentShape(Rectangle())
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let location):
+                        guard let frame = proxy.plotFrame else { return }
+                        let origin = geo[frame].origin
+                        let point = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
+                        if let (hour, y) = proxy.value(at: point, as: (Double, Double).self) {
+                            let row = Int(y.rounded(.down))
+                            let block = r.blocks.first { $0.row == row && $0.startHour <= hour && hour <= $0.endHour }
+                            if block?.id != hover.block?.id { hover.block = block }
+                        } else {
+                            hover.block = nil
+                        }
+                    case .ended:
+                        hover.block = nil
+                    }
+                }
+        }
+    }
+}
+
+private struct HeatmapCard: View, Equatable {
+    let report: Report
+    let onSelect: (Date) -> Void
+    @ViewState private var hoveredDay: Date?
+
+    static func == (a: Self, b: Self) -> Bool { a.report.id == b.report.id }
+
+    var body: some View {
+        let r = report
+        Card {
+            HStack {
+                Text("Daily activity").font(.headline)
+                Spacer()
+                if let d = hoveredDay {
+                    Text("\(d.formatted(.dateTime.weekday(.wide).day().month(.wide)))  ·  \(formatDuration(r.dailyTotals[d] ?? 0))")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            YearHeatmap(interval: r.interval, totals: r.dailyTotals, hovered: $hoveredDay, onSelect: onSelect)
+        }
+        .onChange(of: report.subject) { hoveredDay = nil }
+    }
+}
+
+/// Hourly, daily or monthly bars.
+private struct DistributionCard: View, Equatable {
+    let report: Report
+    let onSelect: (Date) -> Void
+    @ViewState private var barHover: BarHover?
+
+    private var calendar: Calendar { .current }
+
+    static func == (a: Self, b: Self) -> Bool { a.report.id == b.report.id }
+
+    var body: some View {
+        let r = report
+        Card {
+            Text(r.kind == .day ? "Activity by hour" : r.kind == .year ? "Activity by month" : "Activity by day").font(.headline)
+            Chart(r.buckets) { b in
+                BarMark(
+                    x: .value("Time", b.bucket, unit: r.kind.bucketUnit),
+                    y: .value(r.kind == .day ? "Minutes" : "Hours", r.kind == .day ? b.duration / 60 : b.duration / 3600)
+                )
+                .foregroundStyle(by: .value("Group", b.group))
+                .opacity(barHover == nil || barHover?.segment.id == b.id ? 1 : 0.4)
+            }
+            .chartForegroundStyleScale(domain: r.groups, range: r.groupColors)
+            .chartXScale(domain: r.interval.start...r.interval.end)
+            .chartXAxis {
+                if r.kind == .day {
+                    AxisMarks(values: .stride(by: .hour, count: 2)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.hour())
+                    }
+                } else if r.kind == .week {
+                    AxisMarks(values: .stride(by: .day)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.weekday(.abbreviated).day(), centered: true)
+                    }
+                } else if r.kind == .month {
+                    AxisMarks(values: .stride(by: .day)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.day(), centered: true)
+                    }
+                } else {
+                    AxisMarks(values: .stride(by: .month)) { _ in
+                        AxisGridLine()
+                        AxisValueLabel(format: .dateTime.month(.abbreviated), centered: true)
+                    }
+                }
+            }
+            .chartYAxis {
+                AxisMarks { value in
+                    AxisGridLine()
+                    AxisValueLabel {
+                        if let v = value.as(Double.self) {
+                            Text(r.kind == .day ? "\(Int(v))m" : String(format: "%gh", v))
+                        }
+                    }
+                }
+            }
+            .chartLegend(position: .bottom, alignment: .leading)
+            .chartOverlay { proxy in
+                GeometryReader { geo in
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                        .onContinuousHover { phase in
+                            switch phase {
+                            case .active(let location):
+                                barHover = barSegment(at: location, proxy: proxy, geo: geo, report: r)
+                            case .ended:
+                                barHover = nil
+                            }
+                        }
+                        .onTapGesture(coordinateSpace: .local) { location in
+                            guard r.kind != .day, let bucket = bucket(at: location, proxy: proxy, geo: geo, report: r) else { return }
+                            onSelect(bucket)
+                        }
+                        .pointerStyle(r.kind != .day && barHover != nil ? .link : nil)
+                    if let h = barHover {
+                        BarTooltip(hover: h, color: r.color(ofGroup: h.segment.group), label: bucketLabel(h.segment.bucket, r.kind))
+                            .fixedSize()
+                            .position(tooltipPosition(h.location, in: geo.size))
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+            .frame(height: 230)
+        }
+        .onChange(of: report.subject) { barHover = nil }
+    }
+
+    /// Start of the bar column under `location` (overlay coordinates), if anything was recorded in it.
+    private func bucket(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy, report r: Report) -> Date? {
+        guard let frame = proxy.plotFrame, geo[frame].contains(location),
+              let date = proxy.value(atX: location.x - geo[frame].origin.x, as: Date.self),
+              let start = calendar.dateInterval(of: r.kind.bucketUnit, for: date)?.start,
+              r.buckets.contains(where: { $0.bucket == start }) else { return nil }
+        return start
+    }
+
+    /// Finds the stacked bar segment under `location` (overlay coordinates).
+    private func barSegment(at location: CGPoint, proxy: ChartProxy, geo: GeometryProxy, report r: Report) -> BarHover? {
+        guard let frame = proxy.plotFrame else { return nil }
+        let origin = geo[frame].origin
+        let point = CGPoint(x: location.x - origin.x, y: location.y - origin.y)
+        guard let (date, value) = proxy.value(at: point, as: (Date, Double).self), value >= 0,
+              let bucket = calendar.dateInterval(of: r.kind.bucketUnit, for: date)?.start else { return nil }
+
+        let segments = r.buckets.filter { $0.bucket == bucket }   // already in stacking order
+        let total = segments.reduce(0) { $0 + $1.duration }
+        let scale: Double = r.kind == .day ? 60 : 3600
+        var cumulative = 0.0
+        for seg in segments {
+            let top = cumulative + seg.duration / scale
+            if value <= top {
+                return BarHover(segment: seg, bucketTotal: total, location: location)
+            }
+            cumulative = top
+        }
+        return nil
+    }
+
+    private func bucketLabel(_ bucket: Date, _ kind: RangeKind) -> String {
+        switch kind {
+        case .day:
+            let end = calendar.date(byAdding: .hour, value: 1, to: bucket) ?? bucket
+            return "\(bucket.formatted(date: .omitted, time: .shortened))–\(end.formatted(date: .omitted, time: .shortened))"
+        case .week, .month:
+            return bucket.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
+        case .year:
+            return bucket.formatted(.dateTime.month(.wide).year())
+        }
+    }
+
+    /// Places the tooltip beside the cursor, flipping sides near the edges.
+    private func tooltipPosition(_ p: CGPoint, in size: CGSize) -> CGPoint {
+        let halfWidth: CGFloat = 110, offset: CGFloat = 16
+        let x = p.x + offset + 2 * halfWidth > size.width ? p.x - offset - halfWidth : p.x + offset + halfWidth
+        let y = min(max(p.y - 30, 30), size.height - 30)
+        return CGPoint(x: x, y: y)
     }
 }
 

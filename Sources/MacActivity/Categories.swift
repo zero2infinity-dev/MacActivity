@@ -31,23 +31,6 @@ struct CategoryRule: Codable, Identifiable, Equatable {
     static func site(_ site: String, category: String) -> CategoryRule {
         CategoryRule(match: .site, text: site, category: category)
     }
-
-    func matches(key: String, title: String, site: String) -> Bool {
-        let text = text.trimmingCharacters(in: .whitespaces)
-        guard !text.isEmpty else { return false }
-        switch match {
-        case .site:
-            guard !site.isEmpty else { return false }
-            // People may well paste a whole address.
-            let wanted = WebSite.site(of: text.contains("://") ? text : "https://" + text)
-            // Without a port, the rule covers all of them.
-            let shown = wanted.contains(":") ? site : String(site.prefix { $0 != ":" })
-            return !wanted.isEmpty && (shown == wanted || shown.hasSuffix("." + wanted))
-        case .title:
-            guard scope == Self.anyApp || scope == key || scope == Self.browsers && AutomaticCategory.browsers.contains(key) else { return false }
-            return title.range(of: text, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-        }
-    }
 }
 
 extension CategoryRule {
@@ -97,15 +80,6 @@ struct CategorySet: Codable, Equatable {
 
     /// Apps are told apart by bundle identifier; the few without one, by name.
     static func key(bundleID: String, app: String) -> String { bundleID.isEmpty ? app : bundleID }
-
-    func category(app: String, bundleID: String, title: String, site: String) -> String {
-        let key = Self.key(bundleID: bundleID, app: app)
-        if let rule = rules.first(where: { exists($0.category) && $0.matches(key: key, title: title, site: site) }) {
-            return rule.category
-        }
-        if let chosen = apps[key] { return exists(chosen) ? chosen : Self.none }
-        return automatic(for: key)
-    }
 
     func automatic(for key: String) -> String {
         let id = AutomaticCategory.category(for: key)
@@ -163,6 +137,65 @@ struct CategorySet: Codable, Equatable {
     }
 
     private func exists(_ id: String) -> Bool { categories.contains { $0.id == id } }
+}
+
+/// Applies a `CategorySet`. Everything that doesn't depend on the window is worked out up front.
+struct CategoryClassifier {
+    private struct Rule {
+        let category: String
+        /// A website, or nil for a title rule.
+        let site: [UInt8]?
+        let title: TextMatcher
+        let scope: String
+
+        func matches(key: String, isBrowser: Bool, title: FoldedText, site: String) -> Bool {
+            if let wanted = self.site {
+                guard !site.isEmpty else { return false }
+                // Without a port, the rule covers all of them.
+                let shown = wanted.contains(UInt8(ascii: ":")) ? site.utf8[...] : site.utf8.prefix { $0 != UInt8(ascii: ":") }
+                guard shown.count > wanted.count else { return shown.elementsEqual(wanted) }
+                return shown.suffix(wanted.count).elementsEqual(wanted) && shown.dropLast(wanted.count).last == UInt8(ascii: ".")
+            }
+            guard scope == CategoryRule.anyApp || scope == key
+                    || scope == CategoryRule.browsers && isBrowser else { return false }
+            return self.title.matches(title)
+        }
+    }
+
+    private let set: CategorySet
+    private let ids: Set<String>
+    private let rules: [Rule]
+
+    init(_ set: CategorySet) {
+        self.set = set
+        let ids = Set(set.categories.map(\.id))
+        self.ids = ids
+        rules = set.rules.compactMap { rule in
+            let text = rule.text.trimmingCharacters(in: .whitespaces)
+            guard ids.contains(rule.category), !text.isEmpty else { return nil }
+            var site: [UInt8]?
+            if rule.match == .site {
+                // People may well paste a whole address.
+                let wanted = WebSite.site(of: text.contains("://") ? text : "https://" + text)
+                guard !wanted.isEmpty else { return nil }
+                site = Array(wanted.utf8)
+            }
+            return Rule(category: rule.category, site: site, title: TextMatcher(text), scope: rule.scope)
+        }
+    }
+
+    /// The category a rule puts this window in, if any does.
+    func ruled(key: String, title: String, site: String) -> String? {
+        guard !rules.isEmpty else { return nil }
+        let title = FoldedText(title), isBrowser = AutomaticCategory.browsers.contains(key)
+        return rules.first { $0.matches(key: key, isBrowser: isBrowser, title: title, site: site) }?.category
+    }
+
+    /// The category of an app's windows that no rule applies to.
+    func category(ofApp key: String) -> String {
+        if let chosen = set.apps[key] { return ids.contains(chosen) ? chosen : CategorySet.none }
+        return set.automatic(for: key)
+    }
 }
 
 @MainActor

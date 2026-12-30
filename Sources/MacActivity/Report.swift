@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 
 enum RangeKind: String, CaseIterable, Identifiable {
@@ -81,6 +82,9 @@ struct TimelineBlock: Identifiable {
     let name: String
     /// Chart series.
     let group: String
+    /// Edges on a numeric axis with a row per day, filled bar a hairline between days.
+    let top: Double
+    let bottom: Double
 }
 
 /// Aggregated view of the days in one period.
@@ -88,10 +92,10 @@ struct Report {
     static let otherName = "Other"
     static let otherColor = Color.gray.opacity(0.55)
     static let palette: [Color] = [.blue, .orange, .green, .pink, .purple, .teal, .yellow, .red, .indigo, .mint, .brown]
-    private static let titleLimit = 40
 
     let interval: DateInterval
     let kind: RangeKind
+    let id = UUID()
     let loadedAt = Date()
     /// What the report was narrowed down to, if not empty.
     let search: SearchQuery
@@ -117,31 +121,28 @@ struct Report {
     private let appsByCategory: [String: [AppUsage]]
     private let appColors: [String: Color]
     private let categoryColors: [String: Color]
-    private let siteUsage: [DaySummary.SiteKey: TimeInterval]
-    private let topTitles: [TitleFilter: [TitleUsage]]
+    private let siteUsage: [SiteKey: TimeInterval]
+    let hasSites: Bool
+    private let titleRanking: TitleRanking
 
-    private struct TitleFilter: Hashable {
-        let app: String?
-        let category: String?
-        let site: String?
-    }
-
-    init(days: [DaySummary], interval: DateInterval, kind: RangeKind, grouping: Grouping, categories set: CategorySet, search: SearchQuery = SearchQuery(), previous: PreviousPeriod? = nil, calendar: Calendar = .current) {
+    init(days: [DayLog], windows: WindowTable, sorting: WindowSorting, interval: DateInterval, kind: RangeKind, grouping: Grouping, categories set: CategorySet, search: SearchQuery = SearchQuery(), previous: PreviousPeriod? = nil, calendar: Calendar = .current) {
         self.interval = interval
         self.kind = kind
         self.grouping = grouping
         self.previous = previous
         self.search = search
-        unfilteredTotal = days.reduce(0) { $0 + $1.unfilteredTotal }
-        total = days.reduce(0) { $0 + $1.total }
-        firstActivity = days.lazy.compactMap(\.first).first
-        lastActivity = days.compactMap(\.last).max()
+        let totals = PeriodTotals(
+            days: days, end: interval.end, windowCount: windows.count, matches: sorting.matches, bucketUnit: kind.bucketUnit,
+            groups: grouping == .app ? windows.apps : sorting.categories,
+            groupCount: grouping == .app ? windows.appNames.count : sorting.categoryIDs.count, calendar: calendar)
+        let named = NamedUsage(totals, windows: windows, sorting: sorting)
+        unfilteredTotal = totals.unfilteredTotal
+        total = totals.total
+        firstActivity = totals.first
+        lastActivity = totals.last
 
         // Per-app totals.
-        var byApp: [String: (bundleID: String, duration: TimeInterval)] = [:]
-        for d in days {
-            for (app, usage) in d.apps { byApp[app, default: (usage.bundleID, 0)].duration += usage.duration }
-        }
+        let byApp = named.apps
         let allApps = byApp
             .map { AppUsage(app: $0.key, bundleID: $0.value.bundleID, duration: $0.value.duration) }
             .sorted { $0.duration > $1.duration }
@@ -149,10 +150,7 @@ struct Report {
         apps = allApps.filter { $0.duration >= 1 }
 
         // Per-category totals.
-        var byCategory: [String: [String: TimeInterval]] = [:]
-        for d in days {
-            for (id, usage) in d.categories { byCategory[id, default: [:]].merge(usage, uniquingKeysWith: +) }
-        }
+        let byCategory = named.categories
         let labels = set.labels
         let allCategories = byCategory
             .map { id, usage in
@@ -194,18 +192,12 @@ struct Report {
         let order = Dictionary(uniqueKeysWithValues: groups.enumerated().map { ($1, $0) })
         func group(_ key: String) -> String { seriesOf[key] ?? (grouping == .app ? Self.otherName : CategorySet.noneName) }
 
+        let keys = grouping == .app ? windows.appNames : sorting.categoryIDs
+
         // Hourly, daily or monthly buckets.
         var acc: [Date: [String: TimeInterval]] = [:]
-        for d in days {
-            if kind == .day {
-                for (hour, usage) in grouping == .app ? d.hours : d.categoryHours {
-                    for (key, t) in usage { acc[hour, default: [:]][group(key), default: 0] += t }
-                }
-            } else {
-                guard let bucket = calendar.dateInterval(of: kind.bucketUnit, for: d.day)?.start else { continue }
-                let usage = grouping == .app ? d.apps.mapValues(\.duration) : d.categories.mapValues { $0.values.reduce(0, +) }
-                for (key, t) in usage { acc[bucket, default: [:]][group(key), default: 0] += t }
-            }
+        for bucket in totals.buckets {
+            for (key, t) in zip(keys, bucket.usage) where t > 0 { acc[bucket.start, default: [:]][group(key), default: 0] += t }
         }
         buckets = acc
             .flatMap { date, perGroup in perGroup.map { BucketUsage(bucket: date, group: $0.key, duration: $0.value) } }
@@ -215,18 +207,23 @@ struct Report {
         var rows: [String] = []
         var blocks: [TimelineBlock] = []
         if kind != .year {
+            let gap = kind == .day ? 0.125 : 0.04
             let rowFormat: Date.FormatStyle = .dateTime.weekday(.abbreviated).day().month(.abbreviated)
             for (row, d) in days.enumerated() {
                 rows.append(d.day.formatted(rowFormat))
-                for b in grouping == .app ? d.blocks : d.categoryBlocks {
+                let day = d.day.timeIntervalSince1970
+                for b in Self.stretches(in: d, by: grouping == .app ? windows.apps : sorting.categories, matches: sorting.matches) {
+                    let key = keys[Int(b.group)]
                     blocks.append(TimelineBlock(
                         row: row,
-                        startHour: b.start.timeIntervalSince(d.day) / 3600,
-                        endHour: b.end.timeIntervalSince(d.day) / 3600,
-                        start: b.start,
-                        end: b.end,
-                        name: grouping == .app ? b.group : group(b.group),
-                        group: group(b.group)
+                        startHour: (b.start - day) / 3600,
+                        endHour: (b.end - day) / 3600,
+                        start: Date(timeIntervalSince1970: b.start),
+                        end: Date(timeIntervalSince1970: b.end),
+                        name: grouping == .app ? key : group(key),
+                        group: group(key),
+                        top: Double(row) + gap,
+                        bottom: Double(row + 1) - gap
                     ))
                 }
             }
@@ -234,39 +231,34 @@ struct Report {
         self.rows = rows
         self.blocks = blocks
 
-        dailyTotals = Dictionary(uniqueKeysWithValues: days.filter { $0.total > 0 }.map { ($0.day, $0.total) })
+        dailyTotals = totals.days
         activeDays = dailyTotals.count
+        siteUsage = named.sites
+        hasSites = Dictionary(grouping: named.sites, by: \.key.site).values.contains { $0.reduce(0) { $0 + $1.value } >= 1 }
+        titleRanking = TitleRanking(usage: totals.windows, windows: windows, sorting: sorting)
+        // Ready for the first time the dashboard is drawn.
+        _ = titleRanking.top(app: nil, category: nil, site: nil)
+    }
 
-        siteUsage = days.reduce(into: [:]) { $0.merge($1.sites, uniquingKeysWith: +) }
-
-        // Window titles, ranked here so redrawing the dashboard doesn't have to. One title can
-        // appear on several websites and in several categories. That only makes a difference when
-        // looking at one of them; otherwise its time is added up.
-        var titles: [DaySummary.TitleKey: TimeInterval] = [:]
-        for d in days { titles.merge(d.titles, uniquingKeysWith: +) }
-        var topTitles: [TitleFilter: [TitleUsage]] = [:]
-        for bySite in [false, true] {
-            for byCategory in [false, true] {
-                var merged: [DaySummary.TitleKey: (total: TimeInterval, category: String, largest: TimeInterval)] = [:]
-                for (key, t) in titles where !bySite || !key.site.isEmpty {
-                    let row = DaySummary.TitleKey(app: key.app, title: key.title, site: bySite ? key.site : "",
-                                                  category: byCategory ? key.category : "")
-                    var usage = merged[row] ?? (0, key.category, 0)
-                    usage.total += t
-                    if t > usage.largest { (usage.category, usage.largest) = (key.category, t) }
-                    merged[row] = usage
-                }
-                for (row, usage) in merged.filter({ $0.value.total >= 1 }).sorted(by: { $0.value.total > $1.value.total }) {
-                    let title = TitleUsage(id: row.app + "\u{1F}" + row.title, app: row.app, title: row.title,
-                                           category: usage.category, duration: usage.total)
-                    for app in [nil, row.app] {
-                        let filter = TitleFilter(app: app, category: byCategory ? row.category : nil, site: bySite ? row.site : nil)
-                        if topTitles[filter]?.count ?? 0 < Self.titleLimit { topTitles[filter, default: []].append(title) }
-                    }
-                }
+    /// Stretches in one app or category, bridging gaps under a minute.
+    private static func stretches(in log: DayLog, by groups: [Int32], matches: [Bool]?) -> [(group: Int32, start: Double, end: Double)] {
+        var result: [(group: Int32, start: Double, end: Double)] = []
+        // Stretches mustn't run on across activity that was left out.
+        var interrupted = false
+        for e in log.entries {
+            if let matches, !matches[Int(e.window)] {
+                interrupted = true
+                continue
             }
+            let group = groups[Int(e.window)]
+            if !interrupted, let b = result.last, b.group == group, e.start - b.end < 60 {
+                result[result.count - 1].end = e.end
+            } else {
+                result.append((group, e.start, e.end))
+            }
+            interrupted = false
         }
-        self.topTitles = topTitles
+        return result
     }
 
     /// Colour of an app in the lists, matching the charts.
@@ -289,7 +281,7 @@ struct Report {
 
     /// Websites by time spent, in one app or category or in all.
     func sites(app: String?, category: String?) -> [SiteUsage] {
-        var bySite: [String: (duration: TimeInterval, largest: (key: DaySummary.SiteKey, duration: TimeInterval))] = [:]
+        var bySite: [String: (duration: TimeInterval, largest: (key: SiteKey, duration: TimeInterval))] = [:]
         for (key, t) in siteUsage where (app == nil || key.app == app) && (category == nil || key.category == category) {
             var usage = bySite[key.site] ?? (0, (key, t))
             usage.duration += t
@@ -308,7 +300,83 @@ struct Report {
 
     /// The most used window titles, of one app, category or website or of all.
     func titles(app: String?, category: String?, site: String?) -> [TitleUsage] {
-        topTitles[TitleFilter(app: app, category: category, site: site)] ?? []
+        titleRanking.top(app: app, category: category, site: site)
+    }
+
+    /// What the report shows. Stays the same when it's only refreshed.
+    struct Subject: Equatable {
+        let interval: DateInterval
+        let kind: RangeKind
+        let grouping: Grouping
+        let search: SearchQuery
+    }
+    var subject: Subject { Subject(interval: interval, kind: kind, grouping: grouping, search: search) }
+}
+
+/// Ranks window titles by time spent. There are far more combinations of app, category and website
+/// than anyone looks at, so each is worked out when first asked for, and kept for the next redraw.
+private final class TitleRanking: Sendable {
+    private struct Filter: Hashable {
+        let app: String?
+        let category: String?
+        let site: String?
+    }
+
+    private static let limit = 40
+
+    private let usage: [PeriodTotals.WindowUsage]
+    private let windows: WindowTable
+    private let sorting: WindowSorting
+    private let ranked = OSAllocatedUnfairLock(initialState: [Filter: [TitleUsage]]())
+
+    init(usage: [PeriodTotals.WindowUsage], windows: WindowTable, sorting: WindowSorting) {
+        self.usage = usage
+        self.windows = windows
+        self.sorting = sorting
+    }
+
+    func top(app: String?, category: String?, site: String?) -> [TitleUsage] {
+        let filter = Filter(app: app, category: category, site: site)
+        if let known = ranked.withLock({ $0[filter] }) { return known }
+        let result = rank(filter)
+        ranked.withLock { $0[filter] = result }
+        return result
+    }
+
+    private func rank(_ filter: Filter) -> [TitleUsage] {
+        /// The index of what to look for; nil for anything, -1 if there's no such thing.
+        func index(_ name: String?, in names: [String]) -> Int32? { name.map { Int32(names.firstIndex(of: $0) ?? -1) } }
+        let app = index(filter.app, in: windows.appNames)
+        let category = index(filter.category, in: sorting.categoryIDs)
+        let site = index(filter.site, in: windows.siteNames)
+
+        // One title can appear on several websites and in several categories. Its time is added
+        // up, and it takes the colour of the category it was in most.
+        var rows = [(total: TimeInterval, category: Int32, largest: TimeInterval)](repeating: (0, 0, 0), count: windows.count)
+        var used: [Int32] = []
+        for w in usage {
+            let i = Int(w.window)
+            guard app == nil || app == windows.apps[i], site == nil || site == windows.sites[i],
+                  category == nil || category == sorting.categories[i] else { continue }
+            let row = Int(windows.twins[i])
+            if rows[row].total == 0 { used.append(Int32(row)) }
+            rows[row].total += w.duration
+            if w.duration > rows[row].largest { (rows[row].category, rows[row].largest) = (sorting.categories[i], w.duration) }
+        }
+
+        // Only a few make the list, so find the shortest time that does before sorting out the rest.
+        let totals = used.map { rows[Int($0)].total }.filter { $0 >= 1 }.sorted(by: >)
+        guard let shortest = totals.prefix(Self.limit).last else { return [] }
+        return used
+            .filter { rows[Int($0)].total >= shortest }
+            .map { i in
+                let app = windows.appNames[Int(windows.apps[Int(i)])], title = windows.titles[Int(i)], row = rows[Int(i)]
+                return TitleUsage(id: app + "\u{1F}" + title, app: app, title: title,
+                                  category: sorting.categoryIDs[Int(row.category)], duration: row.total)
+            }
+            .sorted { ($1.duration, $0.id) < ($0.duration, $1.id) }
+            .prefix(Self.limit)
+            .map { $0 }
     }
 }
 

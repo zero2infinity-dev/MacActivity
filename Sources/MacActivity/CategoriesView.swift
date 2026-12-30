@@ -2,7 +2,6 @@ import SwiftUI
 
 /// Window for editing the categories and what goes into them.
 struct CategoriesView: View {
-    @EnvironmentObject private var tracker: Tracker
     @ObservedObject private var store = CategoryStore.shared
     @ViewState private var apps: [AppUsage] = []
     @ViewState private var deleting: ActivityCategory?
@@ -90,7 +89,7 @@ struct CategoriesView: View {
         }
         .formStyle(.grouped)
         .frame(minWidth: 620, idealWidth: 660, minHeight: 400, idealHeight: 700)
-        .onAppear { apps = tracker.db.allApps() }
+        .task { apps = await ReportLoader().allApps() }
         .confirmationDialog("Delete “\(deleting?.name ?? "")”?", isPresented: Binding { deleting != nil } set: { if !$0 { deleting = nil } },
                             presenting: deleting) { category in
             Button("Delete Category", role: .destructive) { store.set.remove(category.id) }
