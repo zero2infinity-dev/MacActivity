@@ -4,6 +4,17 @@ A small, private, ActivityWatch-style time tracker for macOS. It lives in the me
 records which app (and window title) you're using, skips time when you're away, and shows
 where your day went in a dashboard. Everything stays on your Mac in a single SQLite file.
 
+![The dashboard's week view: active time, a timeline of each day, activity by day and time per category](docs/dashboard-week.png)
+
+<details>
+<summary>The day view, with websites, apps and window titles</summary>
+
+![The dashboard's day view: a timeline, activity by hour, categories, websites, apps and window titles](docs/dashboard-day.png)
+
+</details>
+
+*Shown with sample data.*
+
 ## Features
 
 - **Automatic tracking** of the frontmost app and focused window title (5 s heartbeats, plus instant updates on app switches).
