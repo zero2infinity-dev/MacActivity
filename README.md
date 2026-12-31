@@ -68,3 +68,7 @@ sqlite3 ~/Library/Application\ Support/MacActivity/activity.sqlite \
   "SELECT app, ROUND(SUM(end-start)/3600.0, 2) AS hours FROM events
    WHERE start > strftime('%s','now','start of day') GROUP BY app ORDER BY hours DESC"
 ```
+
+## License
+
+[MIT](LICENSE)
